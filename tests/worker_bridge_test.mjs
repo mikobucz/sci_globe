@@ -3,21 +3,17 @@ import assert from 'node:assert/strict';
 import { SimBridge } from '../public/js/wasm_loader.js';
 
 function makeFrameBuffers(count, seed = 1) {
-  const x = new Float32Array(count);
-  const y = new Float32Array(count);
   const sx = new Float32Array(count);
   const sy = new Float32Array(count);
   const sz = new Float32Array(count);
   const r = new Float32Array(count);
   for (let i = 0; i < count; i++) {
-    x[i] = seed + i;
-    y[i] = seed * 2 + i;
-    sx[i] = 0.1 * (i + 1);
+    sx[i] = 0.1 * (i + 1) + seed * 0.001;
     sy[i] = 0.2 * (i + 1);
     sz[i] = 0.3 * (i + 1);
     r[i] = 5 + i;
   }
-  return { x, y, sx, sy, sz, r };
+  return { sx, sy, sz, r };
 }
 
 function installMockWorker() {
@@ -132,15 +128,11 @@ test('SimBridge recycles previous views buffers back to worker on next requestSt
   const stepCall = worker.posted.find((p) => p.msg.type === 'step');
   assert.ok(stepCall);
   assert.ok(stepCall.msg.buffers);
-  assert.equal(stepCall.msg.buffers.x, frameA.x);
-  assert.equal(stepCall.msg.buffers.y, frameA.y);
   assert.equal(stepCall.msg.buffers.sx, frameA.sx);
   assert.equal(stepCall.msg.buffers.sy, frameA.sy);
   assert.equal(stepCall.msg.buffers.sz, frameA.sz);
   assert.equal(stepCall.msg.buffers.r, frameA.r);
   assert.deepEqual(stepCall.transfer, [
-    frameA.x.buffer,
-    frameA.y.buffer,
     frameA.sx.buffer,
     frameA.sy.buffer,
     frameA.sz.buffer,
@@ -152,10 +144,8 @@ test('SimBridge recycles previous views buffers back to worker on next requestSt
   assert.equal(bridge.requestStep(1), true);
   const stepCalls = worker.posted.filter((p) => p.msg.type === 'step');
   assert.equal(stepCalls.length, 2);
-  assert.equal(stepCalls[1].msg.buffers.x, frameB.x);
+  assert.equal(stepCalls[1].msg.buffers.sx, frameB.sx);
   assert.deepEqual(stepCalls[1].transfer, [
-    frameB.x.buffer,
-    frameB.y.buffer,
     frameB.sx.buffer,
     frameB.sy.buffer,
     frameB.sz.buffer,
@@ -204,7 +194,6 @@ test('SimBridge getViews returns stable cached views reference between frames', 
   const v1 = bridge.getViews();
   const v2 = bridge.getViews();
   assert.equal(v1, v2);
-  assert.equal(v1.x, v2.x);
   assert.equal(v1.sx, v2.sx);
   assert.equal(v1.count, 5);
 });

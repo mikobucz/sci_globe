@@ -2,25 +2,7 @@
 // Uses transferable Float32Array ping-ponging (no SharedArrayBuffer / COOP/COEP required).
 
 import init, { WasmUniverse } from '../pkg/sci_globe.js';
-
-const PARAM_KEYS = [
-  'radiusScale',
-  'anchorStrength',
-  'subfieldCohesion',
-  'ghostAnnealing',
-  'nebulaRepulsion',
-  'nebulaCutoff',
-  'centerGravity',
-  'giantGravity',
-  'springStiffness',
-  'degreeNorm',
-  'bridgeMult',
-  'springGap',
-  'sizeExponent',
-  'massExponent',
-  'collisionMargin',
-  'globeRadius',
-];
+import { PARAM_KEYS } from './params.js';
 
 let wasm = null;
 let universe = null;
@@ -49,16 +31,12 @@ function sendFrame(recycled, tempOverride, fromStep = false) {
   const buf = wasm.memory.buffer;
   const temp = tempOverride !== undefined ? tempOverride : universe.temperature();
 
-  const x = getOrAllocBuffer(recycled, 'x', count);
-  const y = getOrAllocBuffer(recycled, 'y', count);
   const sx = getOrAllocBuffer(recycled, 'sx', count);
   const sy = getOrAllocBuffer(recycled, 'sy', count);
   const sz = getOrAllocBuffer(recycled, 'sz', count);
   const r = getOrAllocBuffer(recycled, 'r', count);
 
   if (count > 0) {
-    x.set(new Float32Array(buf, universe.x_ptr(), count));
-    y.set(new Float32Array(buf, universe.y_ptr(), count));
     sx.set(new Float32Array(buf, universe.sx_ptr(), count));
     sy.set(new Float32Array(buf, universe.sy_ptr(), count));
     sz.set(new Float32Array(buf, universe.sz_ptr(), count));
@@ -66,8 +44,8 @@ function sendFrame(recycled, tempOverride, fromStep = false) {
   }
 
   self.postMessage(
-    { type: 'frame', temp, count, fromStep, x, y, sx, sy, sz, r },
-    [x.buffer, y.buffer, sx.buffer, sy.buffer, sz.buffer, r.buffer]
+    { type: 'frame', temp, count, fromStep, sx, sy, sz, r },
+    [sx.buffer, sy.buffer, sz.buffer, r.buffer]
   );
 }
 
@@ -92,18 +70,13 @@ self.onmessage = async (e) => {
 
     case 'load_graph': {
       if (!universe) return;
-      universe.set_view_mode(!!msg.isGlobe);
       if (msg.params) {
         syncAllParams(msg.params);
       }
       universe.load_graph(
-        msg.initX,
-        msg.initY,
         msg.initSx,
         msg.initSy,
         msg.initSz,
-        msg.anchorX,
-        msg.anchorY,
         msg.anchorSx,
         msg.anchorSy,
         msg.anchorSz,
@@ -114,12 +87,6 @@ self.onmessage = async (e) => {
         msg.edgeW
       );
       sendFrame(msg.buffers);
-      break;
-    }
-
-    case 'set_view_mode': {
-      if (!universe) return;
-      universe.set_view_mode(!!msg.isGlobe);
       break;
     }
 
@@ -142,7 +109,7 @@ self.onmessage = async (e) => {
 
     case 'scramble': {
       if (!universe) return;
-      universe.scramble(msg.seed >>> 0, !!msg.isGlobe);
+      universe.scramble(msg.seed >>> 0);
       sendFrame(msg.buffers);
       break;
     }

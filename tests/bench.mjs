@@ -257,17 +257,12 @@ function buildConnectedSubset(rawData, targetCount, seed = 42) {
   };
 }
 
-function loadSubsetIntoUniverse(universe, subset, isGlobe, nebulaRepulsion) {
-  universe.set_view_mode(isGlobe);
+function loadSubsetIntoUniverse(universe, subset, nebulaRepulsion) {
   universe.set_param('nebulaRepulsion', nebulaRepulsion);
   universe.load_graph(
-    subset.initX,
-    subset.initY,
     subset.initSx,
     subset.initSy,
     subset.initSz,
-    subset.anchorX,
-    subset.anchorY,
     subset.anchorSx,
     subset.anchorSy,
     subset.anchorSz,
@@ -300,10 +295,10 @@ function benchRenderer(n, warmupFrames = 10, measureFrames = 50) {
   return { n, warmupFrames, measureFrames, elapsedMs, msPerFrame, fps };
 }
 
-function benchWasmStep(subset, isGlobe, nebulaRepulsion, warmupSteps, measureSteps) {
+function benchWasmStep(subset, nebulaRepulsion, warmupSteps, measureSteps) {
   const universe = new WasmUniverse();
   try {
-    loadSubsetIntoUniverse(universe, subset, isGlobe, nebulaRepulsion);
+    loadSubsetIntoUniverse(universe, subset, nebulaRepulsion);
 
     for (let i = 0; i < warmupSteps; i++) {
       universe.step(1);
@@ -318,7 +313,6 @@ function benchWasmStep(subset, isGlobe, nebulaRepulsion, warmupSteps, measureSte
     return {
       n: subset.n,
       m: subset.m,
-      isGlobe,
       nebulaRepulsion,
       warmupSteps,
       measureSteps,
@@ -359,21 +353,13 @@ function main() {
   for (const nebula of [0.0, 0.4]) {
     for (const target of wasmSizes) {
       globeResults.push(
-        benchWasmStep(subsets.get(target), true, nebula, 5, 50)
+        benchWasmStep(subsets.get(target), nebula, 5, 50)
       );
     }
   }
 
-  // 3. WASM 2D Planar
-  const planarResults = [];
-  for (const target of wasmSizes) {
-    planarResults.push(
-      benchWasmStep(subsets.get(target), false, 0.4, 3, 20)
-    );
-  }
-
   console.log('');
-  console.log('=== MathMap (sci_globe) Performance Benchmark ===');
+  console.log('=== sci_globe Performance Benchmark ===');
   console.log(`Node ${process.version} | ${process.platform} ${process.arch}`);
   console.log('');
 
@@ -391,17 +377,6 @@ function main() {
   console.log('   Nodes (Edges)     nebula    us/step     Total (50 steps)');
   console.log('   ----------------  --------  ----------  ----------------');
   for (const r of globeResults) {
-    const ne = `${r.n} (${r.m})`;
-    console.log(
-      `   ${pad(ne, 16)}  ${pad(r.nebulaRepulsion.toFixed(1), 8, true)}  ${pad(r.usPerStep.toFixed(1), 10, true)}  ${pad(r.elapsedMs.toFixed(2) + ' ms', 16, true)}`
-    );
-  }
-  console.log('');
-
-  console.log('3) WASM 2D Planar (WasmUniverse.step, set_view_mode(false), 3 warmup / 20 steps)');
-  console.log('   Nodes (Edges)     nebula    us/step     Total (20 steps)');
-  console.log('   ----------------  --------  ----------  ----------------');
-  for (const r of planarResults) {
     const ne = `${r.n} (${r.m})`;
     console.log(
       `   ${pad(ne, 16)}  ${pad(r.nebulaRepulsion.toFixed(1), 8, true)}  ${pad(r.usPerStep.toFixed(1), 10, true)}  ${pad(r.elapsedMs.toFixed(2) + ' ms', 16, true)}`

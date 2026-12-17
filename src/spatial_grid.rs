@@ -1,71 +1,5 @@
-//! O(N) Spatial Hash Grids for 2D Plane and 3D Spherical Cube [-1.05, 1.05]^3.
+//! O(N) Spatial Hash Grid for 3D Spherical Cube [-1.08, 1.08]^3.
 //! Uses flat cell-linked lists (`head` + `next`) with zero heap allocations per frame.
-
-pub struct SpatialGrid2D {
-    pub cell_size: f32,
-    pub inv_cell_size: f32,
-    pub min_coord: f32,
-    pub cols: usize,
-    pub rows: usize,
-    pub head: Vec<i32>,
-    pub next: Vec<i32>,
-}
-
-impl SpatialGrid2D {
-    pub fn new(cols: usize, rows: usize, min_coord: f32, cell_size: f32) -> Self {
-        Self {
-            cell_size,
-            inv_cell_size: 1.0 / cell_size,
-            min_coord,
-            cols,
-            rows,
-            head: vec![-1; cols * rows],
-            next: Vec::new(),
-        }
-    }
-
-    #[inline]
-    pub fn rebuild(&mut self, x: &[f32], y: &[f32], max_r: f32) {
-        let n = x.len();
-        if self.next.len() < n {
-            self.next.resize(n, -1);
-        }
-        // Adapt cell size to at least 2 * max_r so a 3x3 neighborhood covers all overlaps
-        let target_cell = (max_r * 2.05).max(24.0);
-        self.cell_size = target_cell;
-        self.inv_cell_size = 1.0 / target_cell;
-        let half_span = (self.cols as f32) * 0.5 * target_cell;
-        self.min_coord = -half_span;
-
-        self.head.fill(-1);
-
-        let cols_i = self.cols as i32;
-        let rows_i = self.rows as i32;
-
-        for i in 0..n {
-            let xi = x[i];
-            let yi = y[i];
-            if xi > 50000.0 || yi > 50000.0 {
-                self.next[i] = -1;
-                continue;
-            }
-            let cx = (((xi - self.min_coord) * self.inv_cell_size) as i32).clamp(0, cols_i - 1) as usize;
-            let cy = (((yi - self.min_coord) * self.inv_cell_size) as i32).clamp(0, rows_i - 1) as usize;
-            let cell_idx = cy * self.cols + cx;
-            self.next[i] = self.head[cell_idx];
-            self.head[cell_idx] = i as i32;
-        }
-    }
-
-    #[inline]
-    pub fn cell_coords(&self, xi: f32, yi: f32) -> (usize, usize) {
-        let cols_i = self.cols as i32;
-        let rows_i = self.rows as i32;
-        let cx = (((xi - self.min_coord) * self.inv_cell_size) as i32).clamp(0, cols_i - 1) as usize;
-        let cy = (((yi - self.min_coord) * self.inv_cell_size) as i32).clamp(0, rows_i - 1) as usize;
-        (cx, cy)
-    }
-}
 
 pub struct SpatialGrid3D {
     pub dim: usize,
@@ -73,8 +7,29 @@ pub struct SpatialGrid3D {
     pub inv_cell_size: f32,
     pub head: Vec<i32>,
     pub next: Vec<i32>,
-    pub cell_tot: Vec<[f32; 4]>,
-    pub cell_fld: Vec<[f32; 4]>,
+    // Compact active-cell & field-major density structures for Nebula Repulsion
+    pub cell_to_active: Vec<i32>,
+    pub active_cells: Vec<u32>,
+    pub active_coords: Vec<[i32; 3]>,
+    pub active_tot: Vec<[f32; 4]>,
+    pub active_field_mask: Vec<u32>,
+    pub used_fields_mask: u32,
+    pub field_to_slot: [u8; 32],
+    pub slot_to_field: Vec<u8>,
+    pub field_cell_sums: Vec<[f32; 4]>,
+    pub node_active_cell: Vec<u32>,
+    pub group_offsets: Vec<u32>,
+    pub group_cursors: Vec<u32>,
+    pub grouped_nodes: Vec<u32>,
+    // Precomputed active-cell neighbor CSR
+    pub neighbor_offsets: Vec<u32>,
+    pub neighbor_active: Vec<u32>,
+    // Reusable scratch buffers for Nebula Repulsion
+    pub foreign_centroids: Vec<[f32; 4]>,
+    pub local_fx: Vec<f32>,
+    pub local_fy: Vec<f32>,
+    pub local_fz: Vec<f32>,
+    pub local_fw: Vec<f32>,
 }
 
 impl SpatialGrid3D {
@@ -88,8 +43,26 @@ impl SpatialGrid3D {
             inv_cell_size: 1.0 / cell_size,
             head: vec![-1; dim * dim * dim],
             next: Vec::new(),
-            cell_tot: Vec::new(),
-            cell_fld: Vec::new(),
+            cell_to_active: Vec::new(),
+            active_cells: Vec::new(),
+            active_coords: Vec::new(),
+            active_tot: Vec::new(),
+            active_field_mask: Vec::new(),
+            used_fields_mask: 0,
+            field_to_slot: [0; 32],
+            slot_to_field: Vec::new(),
+            field_cell_sums: Vec::new(),
+            node_active_cell: Vec::new(),
+            group_offsets: Vec::new(),
+            group_cursors: Vec::new(),
+            grouped_nodes: Vec::new(),
+            neighbor_offsets: Vec::new(),
+            neighbor_active: Vec::new(),
+            foreign_centroids: Vec::new(),
+            local_fx: Vec::new(),
+            local_fy: Vec::new(),
+            local_fz: Vec::new(),
+            local_fw: Vec::new(),
         }
     }
 
@@ -192,41 +165,163 @@ impl SpatialGrid3D {
         let dim_i = dim as i32;
         let dim_sq = dim * dim;
         let total_cells = dim_sq * dim;
-        let total_fld = total_cells * 32;
 
-        if self.cell_tot.len() < total_cells {
-            self.cell_tot.resize(total_cells, [0.0; 4]);
+        if self.cell_to_active.len() < total_cells {
+            self.cell_to_active.resize(total_cells, -1);
         }
-        self.cell_tot[..total_cells].fill([0.0; 4]);
+        // Clear only previously active cells in O(prev_active) instead of O(dim^3).
+        for &c_idx in &self.active_cells {
+            let idx = c_idx as usize;
+            if idx < self.cell_to_active.len() {
+                self.cell_to_active[idx] = -1;
+            }
+        }
 
-        if self.cell_fld.len() < total_fld {
-            self.cell_fld.resize(total_fld, [0.0; 4]);
-        }
-        self.cell_fld[..total_fld].fill([0.0; 4]);
+        self.active_cells.clear();
+        self.active_coords.clear();
+        self.active_tot.clear();
+        self.active_field_mask.clear();
+        self.slot_to_field.clear();
+        self.used_fields_mask = 0;
 
         let n = sx.len();
+        if n == 0 {
+            return;
+        }
+        if self.node_active_cell.len() < n {
+            self.node_active_cell.resize(n, 0);
+        }
+
+        // Pass 1: discover active cells, accumulate total sums, and track per-cell field bitmasks.
+        let min_coord = self.min_coord;
+        let inv_cell_size = self.inv_cell_size;
         for i in 0..n {
             let x = sx[i];
             let y = sy[i];
             let z = sz[i];
-            let cx = (((x - self.min_coord) * self.inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-            let cy = (((y - self.min_coord) * self.inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-            let cz = (((z - self.min_coord) * self.inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-            let cell_idx = cz * dim_sq + cy * dim + cx;
+            let cx = (((x - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1);
+            let cy = (((y - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1);
+            let cz = (((z - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1);
+            let cell_idx = (cz as usize) * dim_sq + (cy as usize) * dim + (cx as usize);
             let f = (field_idx[i] as usize) & 31;
+            let f_bit = 1u32 << f;
+            self.used_fields_mask |= f_bit;
 
-            let tot = &mut self.cell_tot[cell_idx];
-            tot[0] += x;
-            tot[1] += y;
-            tot[2] += z;
-            tot[3] += 1.0;
-
-            let fld = &mut self.cell_fld[cell_idx * 32 + f];
-            fld[0] += x;
-            fld[1] += y;
-            fld[2] += z;
-            fld[3] += 1.0;
+            let a_idx = self.cell_to_active[cell_idx];
+            let active_u = if a_idx < 0 {
+                let new_idx = self.active_cells.len();
+                self.cell_to_active[cell_idx] = new_idx as i32;
+                self.active_cells.push(cell_idx as u32);
+                self.active_coords.push([cx, cy, cz]);
+                self.active_tot.push([x, y, z, 1.0]);
+                self.active_field_mask.push(f_bit);
+                new_idx
+            } else {
+                let idx = a_idx as usize;
+                let tot = &mut self.active_tot[idx];
+                tot[0] += x;
+                tot[1] += y;
+                tot[2] += z;
+                tot[3] += 1.0;
+                self.active_field_mask[idx] |= f_bit;
+                idx
+            };
+            self.node_active_cell[i] = active_u as u32;
         }
+
+        // Compact active-field slot mapping so only present fields occupy memory.
+        let mut mask = self.used_fields_mask;
+        while mask != 0 {
+            let f = mask.trailing_zeros() as usize;
+            let slot = self.slot_to_field.len() as u8;
+            self.field_to_slot[f] = slot;
+            self.slot_to_field.push(f as u8);
+            mask &= mask - 1;
+        }
+
+        let num_active = self.active_cells.len();
+        let num_fields = self.slot_to_field.len();
+        let num_groups = num_fields * num_active;
+
+        self.field_cell_sums.clear();
+        self.field_cell_sums.resize(num_groups, [0.0; 4]);
+        self.group_cursors.clear();
+        self.group_cursors.resize(num_groups, 0);
+
+        // Pass 2: accumulate field-major sums [slot * num_active + a_idx] and group counts.
+        // Overwrite node_active_cell[i] with the flat group index g = slot * num_active + a
+        // so Pass 3 avoids repeating field_to_slot lookups and multiplications.
+        for i in 0..n {
+            let a = self.node_active_cell[i] as usize;
+            let slot = self.field_to_slot[(field_idx[i] as usize) & 31] as usize;
+            let g = slot * num_active + a;
+            self.node_active_cell[i] = g as u32;
+            let s = &mut self.field_cell_sums[g];
+            s[0] += sx[i];
+            s[1] += sy[i];
+            s[2] += sz[i];
+            s[3] += 1.0;
+            self.group_cursors[g] += 1;
+        }
+
+        // Prefix sum to build CSR offsets for nodes grouped by (field_slot, active_cell).
+        self.group_offsets.clear();
+        self.group_offsets.reserve(num_groups + 1);
+        let mut running = 0u32;
+        for g in 0..num_groups {
+            self.group_offsets.push(running);
+            let cnt = self.group_cursors[g];
+            self.group_cursors[g] = running;
+            running += cnt;
+        }
+        self.group_offsets.push(running);
+
+        if self.grouped_nodes.len() < n {
+            self.grouped_nodes.resize(n, 0);
+        }
+        for i in 0..n {
+            let g = self.node_active_cell[i] as usize;
+            let pos = self.group_cursors[g] as usize;
+            self.grouped_nodes[pos] = i as u32;
+            self.group_cursors[g] = (pos + 1) as u32;
+        }
+    }
+
+    #[inline]
+    pub fn build_active_neighbors(&mut self, search_radius: i32) {
+        let dim = self.dim;
+        let dim_i = dim as i32;
+        let dim_sq = dim * dim;
+        let num_active = self.active_cells.len();
+
+        self.neighbor_offsets.clear();
+        self.neighbor_offsets.reserve(num_active + 1);
+        self.neighbor_active.clear();
+
+        for a in 0..num_active {
+            self.neighbor_offsets.push(self.neighbor_active.len() as u32);
+            let [cx, cy, cz] = self.active_coords[a];
+            let min_x = (cx - search_radius).max(0);
+            let max_x = (cx + search_radius).min(dim_i - 1);
+            let min_y = (cy - search_radius).max(0);
+            let max_y = (cy + search_radius).min(dim_i - 1);
+            let min_z = (cz - search_radius).max(0);
+            let max_z = (cz + search_radius).min(dim_i - 1);
+
+            for nz in min_z..=max_z {
+                let z_offset = (nz as usize) * dim_sq;
+                for ny in min_y..=max_y {
+                    let yz_offset = z_offset + (ny as usize) * dim;
+                    for nx in min_x..=max_x {
+                        let b = self.cell_to_active[yz_offset + (nx as usize)];
+                        if b >= 0 {
+                            self.neighbor_active.push(b as u32);
+                        }
+                    }
+                }
+            }
+        }
+        self.neighbor_offsets.push(self.neighbor_active.len() as u32);
     }
 }
 

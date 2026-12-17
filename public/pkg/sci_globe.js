@@ -15,13 +15,9 @@ export class WasmUniverse {
         wasm.wasmuniverse_freeze(this.__wbg_ptr);
     }
     /**
-     * @param {Float32Array | number[]} init_x
-     * @param {Float32Array | number[]} init_y
      * @param {Float32Array | number[]} init_sx
      * @param {Float32Array | number[]} init_sy
      * @param {Float32Array | number[]} init_sz
-     * @param {Float32Array | number[]} anchor_x
-     * @param {Float32Array | number[]} anchor_y
      * @param {Float32Array | number[]} anchor_sx
      * @param {Float32Array | number[]} anchor_sy
      * @param {Float32Array | number[]} anchor_sz
@@ -31,48 +27,36 @@ export class WasmUniverse {
      * @param {Uint32Array | number[]} edge_v
      * @param {Float32Array | number[]} edge_weight
      */
-    load_graph(init_x, init_y, init_sx, init_sy, init_sz, anchor_x, anchor_y, anchor_sx, anchor_sy, anchor_sz, citations, field_idx, edge_u, edge_v, edge_weight) {
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10, ptr11, len11, ptr12, len12, ptr13, len13, ptr14, len14;
+    load_graph(init_sx, init_sy, init_sz, anchor_sx, anchor_sy, anchor_sz, citations, field_idx, edge_u, edge_v, edge_weight) {
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10;
         try {
-            ptr0 = passArrayF32ToWasm0(init_x, wasm.__wbindgen_malloc);
+            ptr0 = passArrayF32ToWasm0(init_sx, wasm.__wbindgen_malloc);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = passArrayF32ToWasm0(init_y, wasm.__wbindgen_malloc);
+            ptr1 = passArrayF32ToWasm0(init_sy, wasm.__wbindgen_malloc);
             len1 = WASM_VECTOR_LEN;
-            ptr2 = passArrayF32ToWasm0(init_sx, wasm.__wbindgen_malloc);
+            ptr2 = passArrayF32ToWasm0(init_sz, wasm.__wbindgen_malloc);
             len2 = WASM_VECTOR_LEN;
-            ptr3 = passArrayF32ToWasm0(init_sy, wasm.__wbindgen_malloc);
+            ptr3 = passArrayF32ToWasm0(anchor_sx, wasm.__wbindgen_malloc);
             len3 = WASM_VECTOR_LEN;
-            ptr4 = passArrayF32ToWasm0(init_sz, wasm.__wbindgen_malloc);
+            ptr4 = passArrayF32ToWasm0(anchor_sy, wasm.__wbindgen_malloc);
             len4 = WASM_VECTOR_LEN;
-            ptr5 = passArrayF32ToWasm0(anchor_x, wasm.__wbindgen_malloc);
+            ptr5 = passArrayF32ToWasm0(anchor_sz, wasm.__wbindgen_malloc);
             len5 = WASM_VECTOR_LEN;
-            ptr6 = passArrayF32ToWasm0(anchor_y, wasm.__wbindgen_malloc);
+            ptr6 = passArrayF32ToWasm0(citations, wasm.__wbindgen_malloc);
             len6 = WASM_VECTOR_LEN;
-            ptr7 = passArrayF32ToWasm0(anchor_sx, wasm.__wbindgen_malloc);
+            ptr7 = passArray16ToWasm0(field_idx, wasm.__wbindgen_malloc);
             len7 = WASM_VECTOR_LEN;
-            ptr8 = passArrayF32ToWasm0(anchor_sy, wasm.__wbindgen_malloc);
+            ptr8 = passArray32ToWasm0(edge_u, wasm.__wbindgen_malloc);
             len8 = WASM_VECTOR_LEN;
-            ptr9 = passArrayF32ToWasm0(anchor_sz, wasm.__wbindgen_malloc);
+            ptr9 = passArray32ToWasm0(edge_v, wasm.__wbindgen_malloc);
             len9 = WASM_VECTOR_LEN;
-            ptr10 = passArrayF32ToWasm0(citations, wasm.__wbindgen_malloc);
+            ptr10 = passArrayF32ToWasm0(edge_weight, wasm.__wbindgen_malloc);
             len10 = WASM_VECTOR_LEN;
-            ptr11 = passArray16ToWasm0(field_idx, wasm.__wbindgen_malloc);
-            len11 = WASM_VECTOR_LEN;
-            ptr12 = passArray32ToWasm0(edge_u, wasm.__wbindgen_malloc);
-            len12 = WASM_VECTOR_LEN;
-            ptr13 = passArray32ToWasm0(edge_v, wasm.__wbindgen_malloc);
-            len13 = WASM_VECTOR_LEN;
-            ptr14 = passArrayF32ToWasm0(edge_weight, wasm.__wbindgen_malloc);
-            len14 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr14) { wasm.__wbindgen_free(ptr14, len14 * 4, 4); }
-            if (ptr13) { wasm.__wbindgen_free(ptr13, len13 * 4, 4); }
-            if (ptr12) { wasm.__wbindgen_free(ptr12, len12 * 4, 4); }
-            if (ptr11) { wasm.__wbindgen_free(ptr11, len11 * 2, 2); }
             if (ptr10) { wasm.__wbindgen_free(ptr10, len10 * 4, 4); }
             if (ptr9) { wasm.__wbindgen_free(ptr9, len9 * 4, 4); }
             if (ptr8) { wasm.__wbindgen_free(ptr8, len8 * 4, 4); }
-            if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 4, 4); }
+            if (ptr7) { wasm.__wbindgen_free(ptr7, len7 * 2, 2); }
             if (ptr6) { wasm.__wbindgen_free(ptr6, len6 * 4, 4); }
             if (ptr5) { wasm.__wbindgen_free(ptr5, len5 * 4, 4); }
             if (ptr4) { wasm.__wbindgen_free(ptr4, len4 * 4, 4); }
@@ -82,15 +66,7 @@ export class WasmUniverse {
             if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
             throw e;
         }
-        wasm.wasmuniverse_load_graph(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10, ptr11, len11, ptr12, len12, ptr13, len13, ptr14, len14);
-    }
-    /**
-     * @param {number} idx
-     * @param {number} x
-     * @param {number} y
-     */
-    move_node_2d(idx, x, y) {
-        wasm.wasmuniverse_move_node_2d(this.__wbg_ptr, idx, x, y);
+        wasm.wasmuniverse_load_graph(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, ptr9, len9, ptr10, len10);
     }
     /**
      * @param {number} idx
@@ -126,10 +102,9 @@ export class WasmUniverse {
     }
     /**
      * @param {number} seed
-     * @param {boolean} is_globe
      */
-    scramble(seed, is_globe) {
-        wasm.wasmuniverse_scramble(this.__wbg_ptr, seed, is_globe);
+    scramble(seed) {
+        wasm.wasmuniverse_scramble(this.__wbg_ptr, seed);
     }
     /**
      * @param {number} idx
@@ -146,12 +121,6 @@ export class WasmUniverse {
         const ptr0 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len0 = WASM_VECTOR_LEN;
         wasm.wasmuniverse_set_param(this.__wbg_ptr, ptr0, len0, val2);
-    }
-    /**
-     * @param {boolean} is_globe
-     */
-    set_view_mode(is_globe) {
-        wasm.wasmuniverse_set_view_mode(this.__wbg_ptr, is_globe);
     }
     /**
      * @param {number} steps
@@ -188,20 +157,6 @@ export class WasmUniverse {
     temperature() {
         const ret = wasm.wasmuniverse_temperature(this.__wbg_ptr);
         return ret;
-    }
-    /**
-     * @returns {number}
-     */
-    x_ptr() {
-        const ret = wasm.wasmuniverse_x_ptr(this.__wbg_ptr);
-        return ret >>> 0;
-    }
-    /**
-     * @returns {number}
-     */
-    y_ptr() {
-        const ret = wasm.wasmuniverse_y_ptr(this.__wbg_ptr);
-        return ret >>> 0;
     }
 }
 if (Symbol.dispose) WasmUniverse.prototype[Symbol.dispose] = WasmUniverse.prototype.free;

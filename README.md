@@ -85,8 +85,9 @@ You can load any `--preset` and override individual parameters from the command 
 | `--anchor <F>` | Overrides discipline anchor strength (`anchor_strength`) |
 | `--cohesion <F>` | Overrides same-discipline cohesion (`subfield_cohesion`) |
 | `--nebula <F>` | Overrides cross-discipline repulsion (`nebula_repulsion`) |
-| `--link-str <F>` | Overrides citation spring attraction |
+| `--link-str <F>` / `--spring <F>` | Overrides citation spring attraction (`spring_stiffness`) |
 | `--deg-norm <F>` | Overrides leaf degree normalization (`degree_norm`) |
-| `--pbd <F>` | Overrides XPBD collision stiffness |
+| `--ghost <F>` | Overrides two-phase ghost annealing (`ghost_annealing`) |
+| `--margin <F>` | Overrides PBD collision margin (`collision_margin`) |
 | `--dump-json <FILE>` | Writes raw metrics and diagnostics to a JSON file |
 

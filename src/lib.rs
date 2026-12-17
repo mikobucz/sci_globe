@@ -2,7 +2,6 @@
 
 pub mod engine;
 pub mod pbd;
-pub mod physics_2d;
 pub mod physics_3d;
 pub mod spatial_grid;
 
@@ -29,13 +28,9 @@ impl WasmUniverse {
     #[allow(clippy::too_many_arguments)]
     pub fn load_graph(
         &mut self,
-        init_x: &[f32],
-        init_y: &[f32],
         init_sx: &[f32],
         init_sy: &[f32],
         init_sz: &[f32],
-        anchor_x: &[f32],
-        anchor_y: &[f32],
         anchor_sx: &[f32],
         anchor_sy: &[f32],
         anchor_sz: &[f32],
@@ -46,13 +41,9 @@ impl WasmUniverse {
         edge_weight: &[f32],
     ) {
         self.inner.load_graph(
-            init_x,
-            init_y,
             init_sx,
             init_sy,
             init_sz,
-            anchor_x,
-            anchor_y,
             anchor_sx,
             anchor_sy,
             anchor_sz,
@@ -68,8 +59,8 @@ impl WasmUniverse {
         self.inner.step(steps)
     }
 
-    pub fn scramble(&mut self, seed: u32, is_globe: bool) {
-        self.inner.scramble(seed, is_globe);
+    pub fn scramble(&mut self, seed: u32) {
+        self.inner.scramble(seed);
     }
 
     pub fn reheat(&mut self) {
@@ -84,12 +75,6 @@ impl WasmUniverse {
         self.inner.temperature
     }
 
-    pub fn set_view_mode(&mut self, is_globe: bool) {
-        self.inner.is_globe = is_globe;
-        self.inner.recalc_radii();
-        self.inner.temperature = 1.0;
-    }
-
     pub fn set_param(&mut self, key: &str, val: f32) {
         let p = &mut self.inner.params;
         let mut needs_radii = false;
@@ -102,8 +87,6 @@ impl WasmUniverse {
             "subfieldCohesion" => p.subfield_cohesion = val,
             "ghostAnnealing" => p.ghost_annealing = val,
             "nebulaRepulsion" => p.nebula_repulsion = val,
-            "centerGravity" => p.center_gravity = val,
-            "giantGravity" => p.giant_gravity = val,
             "springStiffness" => p.spring_stiffness = val,
             "degreeNorm" => {
                 p.degree_norm = val;
@@ -124,7 +107,7 @@ impl WasmUniverse {
             "globeRadius" => {
                 self.inner.globe_radius = val.max(100.0);
             }
-            _ => {}
+            _ => return,
         }
         if needs_radii {
             self.inner.recalc_radii();
@@ -136,15 +119,6 @@ impl WasmUniverse {
         self.inner.dragged_idx = idx;
         if idx >= 0 {
             self.inner.temperature = 1.0;
-        }
-    }
-
-    pub fn move_node_2d(&mut self, idx: usize, x: f32, y: f32) {
-        if idx < self.inner.x.len() {
-            self.inner.x[idx] = x;
-            self.inner.y[idx] = y;
-            self.inner.vx[idx] = 0.0;
-            self.inner.vy[idx] = 0.0;
         }
     }
 
@@ -162,15 +136,7 @@ impl WasmUniverse {
 
     // Zero-Copy Wasm Linear Memory Pointers
     pub fn node_count(&self) -> usize {
-        self.inner.x.len()
-    }
-
-    pub fn x_ptr(&self) -> *const f32 {
-        self.inner.x.as_ptr()
-    }
-
-    pub fn y_ptr(&self) -> *const f32 {
-        self.inner.y.as_ptr()
+        self.inner.sx.len()
     }
 
     pub fn sx_ptr(&self) -> *const f32 {

@@ -1,0 +1,14 @@
+# Exclude large data files, generated WASM artifacts, and build outputs from AI agent indexing/search
+public/global_data.json
+public/live_data.json
+public/generated/
+public/pkg/
+target/
+assets/
+Cargo.lock
+data/
+reports/
+*.wasm
+*.pdb
+*.exe
+*.png

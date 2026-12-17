@@ -1,8 +1,7 @@
-//! Core Structure-of-Arrays (SoA) Simulation State (`Universe`).
+//! Core Structure-of-Arrays (SoA) Spherical 3D Simulation State (`Universe`).
 
-use crate::physics_2d::step_2d;
 use crate::physics_3d::step_3d;
-use crate::spatial_grid::{SpatialGrid2D, SpatialGrid3D};
+use crate::spatial_grid::SpatialGrid3D;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SimParams {
@@ -11,8 +10,6 @@ pub struct SimParams {
     pub subfield_cohesion: f32,
     pub ghost_annealing: f32,
     pub nebula_repulsion: f32,
-    pub center_gravity: f32,
-    pub giant_gravity: f32,
     pub spring_stiffness: f32,
     pub degree_norm: f32,
     pub bridge_mult: f32,
@@ -31,8 +28,6 @@ impl Default for SimParams {
             subfield_cohesion: 0.0,
             ghost_annealing: 0.35,
             nebula_repulsion: 0.0,
-            center_gravity: 0.0012,
-            giant_gravity: 0.0,
             spring_stiffness: 0.035,
             degree_norm: 0.55,
             bridge_mult: 2.0,
@@ -67,11 +62,7 @@ impl Mulberry32 {
 }
 
 pub struct Universe {
-    // SoA Node Buffers
-    pub x: Vec<f32>,
-    pub y: Vec<f32>,
-    pub vx: Vec<f32>,
-    pub vy: Vec<f32>,
+    // SoA Node Buffers (Spherical 3D on S^2)
     pub sx: Vec<f32>,
     pub sy: Vec<f32>,
     pub sz: Vec<f32>,
@@ -82,8 +73,6 @@ pub struct Universe {
     pub mass: Vec<f32>,
     pub inv_mass: Vec<f32>,
     pub citations: Vec<f32>,
-    pub anchor_x: Vec<f32>,
-    pub anchor_y: Vec<f32>,
     pub anchor_sx: Vec<f32>,
     pub anchor_sy: Vec<f32>,
     pub anchor_sz: Vec<f32>,
@@ -98,7 +87,6 @@ pub struct Universe {
     pub edge_is_cross: Vec<u8>,
 
     // Spatial Acceleration Structures
-    pub grid_2d: SpatialGrid2D,
     pub grid_3d: SpatialGrid3D,
     pub nebula_grid_3d: SpatialGrid3D,
 
@@ -106,17 +94,12 @@ pub struct Universe {
     pub params: SimParams,
     pub temperature: f32,
     pub globe_radius: f32,
-    pub is_globe: bool,
     pub dragged_idx: i32,
 }
 
 impl Universe {
     pub fn new() -> Self {
         Self {
-            x: Vec::new(),
-            y: Vec::new(),
-            vx: Vec::new(),
-            vy: Vec::new(),
             sx: Vec::new(),
             sy: Vec::new(),
             sz: Vec::new(),
@@ -127,8 +110,6 @@ impl Universe {
             mass: Vec::new(),
             inv_mass: Vec::new(),
             citations: Vec::new(),
-            anchor_x: Vec::new(),
-            anchor_y: Vec::new(),
             anchor_sx: Vec::new(),
             anchor_sy: Vec::new(),
             anchor_sz: Vec::new(),
@@ -139,13 +120,11 @@ impl Universe {
             edge_v: Vec::new(),
             edge_weight: Vec::new(),
             edge_is_cross: Vec::new(),
-            grid_2d: SpatialGrid2D::new(96, 96, -2400.0, 50.0),
             grid_3d: SpatialGrid3D::new(14),
             nebula_grid_3d: SpatialGrid3D::new(8),
             params: SimParams::default(),
             temperature: 1.0,
             globe_radius: 660.0,
-            is_globe: true,
             dragged_idx: -1,
         }
     }
@@ -153,13 +132,9 @@ impl Universe {
     #[allow(clippy::too_many_arguments)]
     pub fn load_graph(
         &mut self,
-        init_x: &[f32],
-        init_y: &[f32],
         init_sx: &[f32],
         init_sy: &[f32],
         init_sz: &[f32],
-        anchor_x: &[f32],
-        anchor_y: &[f32],
         anchor_sx: &[f32],
         anchor_sy: &[f32],
         anchor_sz: &[f32],
@@ -169,12 +144,7 @@ impl Universe {
         edge_v: &[u32],
         edge_weight: &[f32],
     ) {
-        let n = init_x.len();
-        self.x = init_x.to_vec();
-        self.y = init_y.to_vec();
-        self.vx = vec![0.0; n];
-        self.vy = vec![0.0; n];
-
+        let n = init_sx.len();
         self.sx = init_sx.to_vec();
         self.sy = init_sy.to_vec();
         self.sz = init_sz.to_vec();
@@ -190,8 +160,6 @@ impl Universe {
         self.svy = vec![0.0; n];
         self.svz = vec![0.0; n];
 
-        self.anchor_x = anchor_x.to_vec();
-        self.anchor_y = anchor_y.to_vec();
         self.anchor_sx = anchor_sx.to_vec();
         self.anchor_sy = anchor_sy.to_vec();
         self.anchor_sz = anchor_sz.to_vec();
@@ -226,9 +194,9 @@ impl Universe {
     pub fn recalc_radii(&mut self) {
         let n = self.citations.len();
         let u_scale = self.params.radius_scale;
-        let base_min = (if self.is_globe { 2.2 } else { 4.0 }) * u_scale;
-        let max_cap = (if self.is_globe { 26.0 } else { 65.0 }) * u_scale;
-        let mult = (if self.is_globe { 0.36 } else { 0.85 }) * u_scale;
+        let base_min = 2.2 * u_scale;
+        let max_cap = 26.0 * u_scale;
+        let mult = 0.36 * u_scale;
         let deg_alpha = self.params.degree_norm.clamp(0.0, 1.0);
 
         for i in 0..n {
@@ -244,71 +212,51 @@ impl Universe {
         }
     }
 
-    pub fn scramble(&mut self, seed: u32, is_globe: bool) {
-        let n = self.x.len();
+    pub fn scramble(&mut self, seed: u32) {
+        let n = self.sx.len();
         let mut rng = Mulberry32::new(seed);
 
-        if is_globe {
-            // Generate a random 3D Euler rotation matrix in SO(3) from the seed
-            let alpha = rng.next_f32() * std::f32::consts::TAU;
-            let beta = rng.next_f32() * std::f32::consts::TAU;
-            let gamma = rng.next_f32() * std::f32::consts::TAU;
-            let (sa, ca) = alpha.sin_cos();
-            let (sb, cb) = beta.sin_cos();
-            let (sg, cg) = gamma.sin_cos();
+        // Generate a random 3D Euler rotation matrix in SO(3) from the seed
+        let alpha = rng.next_f32() * std::f32::consts::TAU;
+        let beta = rng.next_f32() * std::f32::consts::TAU;
+        let gamma = rng.next_f32() * std::f32::consts::TAU;
+        let (sa, ca) = alpha.sin_cos();
+        let (sb, cb) = beta.sin_cos();
+        let (sg, cg) = gamma.sin_cos();
 
-            for i in 0..n {
-                // Mix per-node hash with seed to break any sequential discipline correlation
-                let mut node_rng = Mulberry32::new(seed.wrapping_add((i as u32).wrapping_mul(0x9E3779B9)));
-                let u = node_rng.next_f32() * 2.0 - 1.0;
-                let theta = node_rng.next_f32() * std::f32::consts::TAU;
-                let rad = (1.0 - u * u).max(0.0).sqrt();
+        for i in 0..n {
+            // Mix per-node hash with seed to break any sequential discipline correlation
+            let mut node_rng = Mulberry32::new(seed.wrapping_add((i as u32).wrapping_mul(0x9E3779B9)));
+            let u = node_rng.next_f32() * 2.0 - 1.0;
+            let theta = node_rng.next_f32() * std::f32::consts::TAU;
+            let rad = (1.0 - u * u).max(0.0).sqrt();
 
-                let px = rad * theta.cos();
-                let py = u;
-                let pz = rad * theta.sin();
+            let px = rad * theta.cos();
+            let py = u;
+            let pz = rad * theta.sin();
 
-                // Rotate by random SO(3) matrix
-                let x1 = px * ca - pz * sa;
-                let z1 = px * sa + pz * ca;
-                let y2 = py * cb - z1 * sb;
-                let z2 = py * sb + z1 * cb;
-                let x3 = x1 * cg - y2 * sg;
-                let y3 = x1 * sg + y2 * cg;
+            // Rotate by random SO(3) matrix
+            let x1 = px * ca - pz * sa;
+            let z1 = px * sa + pz * ca;
+            let y2 = py * cb - z1 * sb;
+            let z2 = py * sb + z1 * cb;
+            let x3 = x1 * cg - y2 * sg;
+            let y3 = x1 * sg + y2 * cg;
 
-                self.sx[i] = x3;
-                self.sy[i] = y3;
-                self.sz[i] = z2;
-                self.svx[i] = 0.0;
-                self.svy[i] = 0.0;
-                self.svz[i] = 0.0;
-            }
-        } else {
-            for i in 0..n {
-                let mut node_rng = Mulberry32::new(seed.wrapping_add((i as u32).wrapping_mul(0x9E3779B9)));
-                let a = node_rng.next_f32() * std::f32::consts::TAU;
-                let d = node_rng.next_f32().sqrt() * 220.0;
-                self.x[i] = a.cos() * d;
-                self.y[i] = a.sin() * d;
-                self.vx[i] = (node_rng.next_f32() - 0.5) * 6.0;
-                self.vy[i] = (node_rng.next_f32() - 0.5) * 6.0;
-            }
+            self.sx[i] = x3;
+            self.sy[i] = y3;
+            self.sz[i] = z2;
+            self.svx[i] = 0.0;
+            self.svy[i] = 0.0;
+            self.svz[i] = 0.0;
         }
 
-        self.temperature = 1.0;
-    }
-
-    pub fn set_is_globe_bench(&mut self, is_globe: bool) {
-        self.is_globe = is_globe;
-        self.recalc_radii();
         self.temperature = 1.0;
     }
 
     /// Freezes the simulation in place without altering current node positions.
     pub fn freeze(&mut self) {
         self.temperature = 0.0;
-        self.vx.fill(0.0);
-        self.vy.fill(0.0);
         self.svx.fill(0.0);
         self.svy.fill(0.0);
         self.svz.fill(0.0);
@@ -319,56 +267,32 @@ impl Universe {
             if self.temperature < 0.004 {
                 break;
             }
-            if self.is_globe {
-                step_3d(
-                    &mut self.sx,
-                    &mut self.sy,
-                    &mut self.sz,
-                    &mut self.svx,
-                    &mut self.svy,
-                    &mut self.svz,
-                    &self.r,
-                    &self.mass,
-                    &self.inv_mass,
-                    &self.deg_factor,
-                    &self.anchor_sx,
-                    &self.anchor_sy,
-                    &self.anchor_sz,
-                    &self.field_idx,
-                    &self.edge_u,
-                    &self.edge_v,
-                    &self.edge_weight,
-                    &self.edge_is_cross,
-                    &mut self.grid_3d,
-                    &mut self.nebula_grid_3d,
-                    &self.params,
-                    self.globe_radius,
-                    self.temperature,
-                    self.dragged_idx,
-                );
-            } else {
-                step_2d(
-                    &mut self.x,
-                    &mut self.y,
-                    &mut self.vx,
-                    &mut self.vy,
-                    &self.r,
-                    &self.mass,
-                    &self.inv_mass,
-                    &self.deg_factor,
-                    &self.anchor_x,
-                    &self.anchor_y,
-                    &self.field_idx,
-                    &self.edge_u,
-                    &self.edge_v,
-                    &self.edge_weight,
-                    &self.edge_is_cross,
-                    &mut self.grid_2d,
-                    &self.params,
-                    self.temperature,
-                    self.dragged_idx,
-                );
-            }
+            step_3d(
+                &mut self.sx,
+                &mut self.sy,
+                &mut self.sz,
+                &mut self.svx,
+                &mut self.svy,
+                &mut self.svz,
+                &self.r,
+                &self.mass,
+                &self.inv_mass,
+                &self.deg_factor,
+                &self.anchor_sx,
+                &self.anchor_sy,
+                &self.anchor_sz,
+                &self.field_idx,
+                &self.edge_u,
+                &self.edge_v,
+                &self.edge_weight,
+                &self.edge_is_cross,
+                &mut self.grid_3d,
+                &mut self.nebula_grid_3d,
+                &self.params,
+                self.globe_radius,
+                self.temperature,
+                self.dragged_idx,
+            );
             self.temperature *= 0.994;
         }
         self.temperature
@@ -389,12 +313,8 @@ mod tests {
     fn freeze_preserves_positions_across_steps() {
         let mut u = Universe::new();
         u.load_graph(
-            &[0.0, 10.0],
-            &[0.0, 10.0],
             &[1.0, 0.0],
             &[0.0, 1.0],
-            &[0.0, 0.0],
-            &[0.0, 0.0],
             &[0.0, 0.0],
             &[1.0, 0.0],
             &[0.0, 1.0],

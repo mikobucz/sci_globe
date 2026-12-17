@@ -23,6 +23,7 @@ fn main() {
     let mut scramble_seed: Option<u32> = None;
     let mut only_connected: Option<bool> = None;
     let mut preset = "anchors".to_string();
+    let mut max_steps = 1000u32;
     let mut inspect_count = 4usize;
     let mut show_islands = false;
     let mut min_island_size = 4usize;
@@ -106,6 +107,10 @@ fn main() {
                 preset = args[i + 1].clone();
                 i += 2;
             }
+            "--steps" if i + 1 < args.len() => {
+                max_steps = args[i + 1].parse().unwrap_or(1000);
+                i += 2;
+            }
             "--inspect" if i + 1 < args.len() => {
                 inspect_count = args[i + 1].parse().unwrap_or(4);
                 i += 2;
@@ -123,8 +128,8 @@ fn main() {
                 dump_json = Some(args[i + 1].clone());
                 i += 2;
             }
-            "--anchor" | "--cohesion" | "--ghost" | "--nebula" | "--nebula-cut" | "--spring" | "--deg-norm"
-            | "--bridge" | "--scale" | "--margin"
+            "--anchor" | "--cohesion" | "--ghost" | "--nebula" | "--nebula-cut" | "--spring"
+            | "--link-str" | "--deg-norm" | "--bridge" | "--scale" | "--margin"
                 if i + 1 < args.len() =>
             {
                 let key = args[i].clone();
@@ -132,7 +137,10 @@ fn main() {
                 custom_overrides.push((key, val));
                 i += 2;
             }
-            _ => {
+            unknown => {
+                if unknown.starts_with("--") {
+                    eprintln!("[WARN] Unknown or incomplete CLI flag ignored: {}", unknown);
+                }
                 i += 1;
             }
         }
@@ -146,7 +154,7 @@ fn main() {
             "--ghost" => params.ghost_annealing = *v,
             "--nebula" => params.nebula_repulsion = *v,
             "--nebula-cut" => params.nebula_cutoff = *v,
-            "--spring" => params.spring_stiffness = *v,
+            "--spring" | "--link-str" => params.spring_stiffness = *v,
             "--deg-norm" => params.degree_norm = *v,
             "--bridge" => params.bridge_mult = *v,
             "--scale" => params.radius_scale = *v,
@@ -182,12 +190,11 @@ fn main() {
         final_sample,
         final_ds_seed,
         final_only_conn,
-        true,
         params,
     )
     .expect("Failed to load scenario");
 
-    scen.universe.scramble(final_scramble_seed, true);
+    scen.universe.scramble(final_scramble_seed);
 
     println!("================================================================================");
     println!(
@@ -210,7 +217,7 @@ fn main() {
     );
     println!("================================================================================");
 
-    let prof = run_profiled_simulation(&mut scen.universe, 1000);
+    let prof = run_profiled_simulation(&mut scen.universe, max_steps);
     let rep = analyze_layout(&scen, prof, inspect_count);
 
     // 1. CPU Performance Breakdown
@@ -461,8 +468,6 @@ fn main() {
                 "ghostAnnealing": up.ghost_annealing,
                 "nebulaRepulsion": up.nebula_repulsion,
                 "nebulaCutoff": up.nebula_cutoff,
-                "centerGravity": up.center_gravity,
-                "giantGravity": up.giant_gravity,
                 "springStiffness": up.spring_stiffness,
                 "degreeNorm": up.degree_norm,
                 "bridgeMult": up.bridge_mult,

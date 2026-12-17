@@ -96,6 +96,7 @@ class SciGlobeHandler(http.server.SimpleHTTPRequestHandler):
                 map_id = query.get("id", [None])[0]
                 if not map_id:
                     self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
                     self.end_headers()
                     self.wfile.write(b'{"ok":false,"error":"Missing id parameter"}')
                     return

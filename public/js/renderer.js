@@ -1,4 +1,4 @@
-// High-Performance Zero-Copy Canvas Renderer for sci_globe (3D Globe & 2D Planar)
+// High-Performance Zero-Copy Canvas Renderer for sci_globe (3D Globe)
 
 export const GLOBE_RADIUS = 660;
 

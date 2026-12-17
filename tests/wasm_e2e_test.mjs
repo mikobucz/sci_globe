@@ -22,8 +22,6 @@ function getViews(wasm, universe) {
   const buf = wasm.memory.buffer;
   return {
     n,
-    x: new Float32Array(buf, universe.x_ptr(), n),
-    y: new Float32Array(buf, universe.y_ptr(), n),
     sx: new Float32Array(buf, universe.sx_ptr(), n),
     sy: new Float32Array(buf, universe.sy_ptr(), n),
     sz: new Float32Array(buf, universe.sz_ptr(), n),
@@ -88,13 +86,9 @@ function buildConnectedSubset(rawData, targetCount = 1000, seed = 42) {
   zones.forEach((z, idx) => fieldMap.set(z.id, idx));
 
   const n = activeList.length;
-  const initX = new Float32Array(n);
-  const initY = new Float32Array(n);
   const initSx = new Float32Array(n);
   const initSy = new Float32Array(n);
   const initSz = new Float32Array(n);
-  const anchorX = new Float32Array(n);
-  const anchorY = new Float32Array(n);
   const anchorSx = new Float32Array(n);
   const anchorSy = new Float32Array(n);
   const anchorSz = new Float32Array(n);
@@ -107,16 +101,7 @@ function buildConnectedSubset(rawData, targetCount = 1000, seed = 42) {
     idToIdx.set(raw.id, idx);
     const fid = raw.field_id || raw.subfield_id;
     const zIdx = fieldMap.has(fid) ? fieldMap.get(fid) : 0;
-    const zone = zones[zIdx] || { cx: 0, cy: 0, sx: 0, sy: 1, sz: 0 };
-
-    initX[idx] =
-      raw.initX !== undefined && Math.abs(raw.initX) < 1000
-        ? raw.initX
-        : (rng() - 0.5) * 300;
-    initY[idx] =
-      raw.initY !== undefined && Math.abs(raw.initY) < 1000
-        ? raw.initY
-        : (rng() - 0.5) * 300;
+    const zone = zones[zIdx] || { sx: 0, sy: 1, sz: 0 };
 
     let sx0 = raw.sx !== undefined ? raw.sx : (rng() - 0.5) * 2;
     let sy0 = raw.sy !== undefined ? raw.sy : (rng() - 0.5) * 2;
@@ -126,8 +111,6 @@ function buildConnectedSubset(rawData, targetCount = 1000, seed = 42) {
     initSy[idx] = sy0 / len;
     initSz[idx] = sz0 / len;
 
-    anchorX[idx] = raw.anchorX !== undefined ? raw.anchorX : zone.cx || 0;
-    anchorY[idx] = raw.anchorY !== undefined ? raw.anchorY : zone.cy || 0;
     anchorSx[idx] = raw.anchor_sx !== undefined ? raw.anchor_sx : zone.sx || initSx[idx];
     anchorSy[idx] = raw.anchor_sy !== undefined ? raw.anchor_sy : zone.sy || initSy[idx];
     anchorSz[idx] = raw.anchor_sz !== undefined ? raw.anchor_sz : zone.sz || initSz[idx];
@@ -159,13 +142,9 @@ function buildConnectedSubset(rawData, targetCount = 1000, seed = 42) {
   return {
     n,
     m,
-    initX,
-    initY,
     initSx,
     initSy,
     initSz,
-    anchorX,
-    anchorY,
     anchorSx,
     anchorSy,
     anchorSz,
@@ -177,16 +156,11 @@ function buildConnectedSubset(rawData, targetCount = 1000, seed = 42) {
   };
 }
 
-function loadSubsetIntoUniverse(universe, subset, isGlobe = true) {
-  universe.set_view_mode(isGlobe);
+function loadSubsetIntoUniverse(universe, subset) {
   universe.load_graph(
-    subset.initX,
-    subset.initY,
     subset.initSx,
     subset.initSy,
     subset.initSz,
-    subset.anchorX,
-    subset.anchorY,
     subset.anchorSx,
     subset.anchorSy,
     subset.anchorSz,
@@ -208,7 +182,7 @@ test('WASM E2E: 3D Globe mode simulates real connected subset on unit sphere and
 
   const universe = new WasmUniverse();
   try {
-    loadSubsetIntoUniverse(universe, subset, true);
+    loadSubsetIntoUniverse(universe, subset);
     assert.equal(universe.node_count(), subset.n);
 
     let temp = universe.temperature();
@@ -237,35 +211,14 @@ test('WASM E2E: 3D Globe mode simulates real connected subset on unit sphere and
   }
 });
 
-test('WASM E2E: 2D Planar mode simulates with nebulaRepulsion and produces finite coordinates', () => {
-  const universe = new WasmUniverse();
-  try {
-    loadSubsetIntoUniverse(universe, subset, false);
-    universe.set_view_mode(false);
-    universe.set_param('nebulaRepulsion', 0.4);
-
-    const temp = universe.step(10);
-    assert.ok(Number.isFinite(temp) && temp < 1.0, `unexpected 2D temp: ${temp}`);
-
-    const { x, y, r } = getViews(wasm, universe);
-    for (let i = 0; i < subset.n; i++) {
-      assert.ok(Number.isFinite(x[i]) && !Number.isNaN(x[i]), `x[${i}] invalid: ${x[i]}`);
-      assert.ok(Number.isFinite(y[i]) && !Number.isNaN(y[i]), `y[${i}] invalid: ${y[i]}`);
-      assert.ok(Number.isFinite(r[i]) && !Number.isNaN(r[i]) && r[i] > 0, `r[${i}] invalid: ${r[i]}`);
-    }
-  } finally {
-    universe.free();
-  }
-});
-
 test('WASM E2E: scramble, reheat, freeze, drag, and applyPositions controls', () => {
   const universe = new WasmUniverse();
   try {
-    loadSubsetIntoUniverse(universe, subset, true);
+    loadSubsetIntoUniverse(universe, subset);
     universe.step(10);
 
-    // scramble(123, true)
-    universe.scramble(123, true);
+    // scramble(123)
+    universe.scramble(123);
     let views = getViews(wasm, universe);
     for (let i = 0; i < subset.n; i++) {
       const norm = Math.hypot(views.sx[i], views.sy[i], views.sz[i]);

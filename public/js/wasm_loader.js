@@ -1,6 +1,7 @@
 // Zero-Copy WebAssembly Loader & State Manager for sci_globe
 
 import init, { WasmUniverse } from '../pkg/sci_globe.js';
+import { PARAM_KEYS } from './params.js';
 
 // Deterministic Mulberry32 PRNG for dataset sampling
 export function mulberry32(a) {
@@ -78,30 +79,9 @@ export function parseSnapshotPayload(raw) {
   return { positionsMap, meta };
 }
 
-const PARAM_KEYS = [
-  'radiusScale',
-  'anchorStrength',
-  'subfieldCohesion',
-  'ghostAnnealing',
-  'nebulaRepulsion',
-  'nebulaCutoff',
-  'centerGravity',
-  'giantGravity',
-  'springStiffness',
-  'degreeNorm',
-  'bridgeMult',
-  'springGap',
-  'sizeExponent',
-  'massExponent',
-  'collisionMargin',
-  'globeRadius',
-];
-
 function emptyViews() {
   return {
     count: 0,
-    x: new Float32Array(0),
-    y: new Float32Array(0),
     sx: new Float32Array(0),
     sy: new Float32Array(0),
     sz: new Float32Array(0),
@@ -213,12 +193,10 @@ export class SimBridge {
       prev &&
       prev.count === msg.count &&
       prev.count > 0 &&
-      prev.x &&
-      prev.x.buffer.byteLength > 0
+      prev.sx &&
+      prev.sx.buffer.byteLength > 0
     ) {
       this._recycledBuffers = {
-        x: prev.x,
-        y: prev.y,
         sx: prev.sx,
         sy: prev.sy,
         sz: prev.sz,
@@ -228,8 +206,6 @@ export class SimBridge {
 
     this.views = {
       count: msg.count,
-      x: msg.x,
-      y: msg.y,
       sx: msg.sx,
       sy: msg.sy,
       sz: msg.sz,
@@ -241,9 +217,9 @@ export class SimBridge {
     const buf = this._recycledBuffers;
     if (
       buf &&
-      buf.x instanceof Float32Array &&
-      buf.x.length === expectedCount &&
-      buf.x.buffer.byteLength > 0
+      buf.sx instanceof Float32Array &&
+      buf.sx.length === expectedCount &&
+      buf.sx.buffer.byteLength > 0
     ) {
       this._recycledBuffers = null;
       return buf;
@@ -253,8 +229,6 @@ export class SimBridge {
 
   _transferList(buffers) {
     return [
-      buffers.x.buffer,
-      buffers.y.buffer,
       buffers.sx.buffer,
       buffers.sy.buffer,
       buffers.sz.buffer,
@@ -274,13 +248,16 @@ export class SimBridge {
   async loadDatasetFile(datasetName) {
     const file = datasetName === 'math' ? 'live_data.json' : 'global_data.json';
     const resp = await fetch(file);
+    if (!resp.ok) {
+      throw new Error(`Failed to load dataset ${file}: HTTP ${resp.status}`);
+    }
     this.fullRawData = await resp.json();
     this.zones = this.fullRawData.zones || [];
     this.allAvailableNodes = this.fullRawData.nodes || [];
     this.allAvailableEdges = this.fullRawData.edges || [];
   }
 
-  rebuildSubset(params, isGlobe) {
+  rebuildSubset(params) {
     const rng = mulberry32(params.datasetSeed);
 
     let candidatePool = this.allAvailableNodes;
@@ -336,17 +313,17 @@ export class SimBridge {
       activeList = activeList.filter((n) => connectedSubIds.has(n.id));
     }
 
-    this._uploadActiveListToWasm(activeList, params, isGlobe, null, rng);
+    this._uploadActiveListToWasm(activeList, params, null, rng);
     const scSeed = parseInt(params.scrambleSeed, 10) || 42;
-    this.scramble(scSeed >>> 0, isGlobe);
+    this.scramble(scSeed >>> 0);
   }
 
   /**
    * Loads an exact precomputed subset and its 3D spherical coordinates without scrambling or re-simulating.
    */
-  loadPrecomputedSubset(params, positionsMap, isGlobe) {
+  loadPrecomputedSubset(params, positionsMap) {
     const activeList = this.allAvailableNodes.filter((n) => positionsMap.has(String(n.id)));
-    this._uploadActiveListToWasm(activeList, params, isGlobe, positionsMap, null);
+    this._uploadActiveListToWasm(activeList, params, positionsMap, null);
     this.freeze();
     return {
       loadedCount: activeList.length,
@@ -354,20 +331,16 @@ export class SimBridge {
     };
   }
 
-  _uploadActiveListToWasm(activeList, params, isGlobe, positionLookup = null, rng = null) {
+  _uploadActiveListToWasm(activeList, params, positionLookup = null, rng = null) {
     const rand = rng || mulberry32(params.datasetSeed || 1337);
     this.nodeMap.clear();
     const fieldMap = new Map();
     this.zones.forEach((z, idx) => fieldMap.set(z.id, idx));
 
     const n = activeList.length;
-    const initX = new Float32Array(n);
-    const initY = new Float32Array(n);
     const initSx = new Float32Array(n);
     const initSy = new Float32Array(n);
     const initSz = new Float32Array(n);
-    const anchorX = new Float32Array(n);
-    const anchorY = new Float32Array(n);
     const anchorSx = new Float32Array(n);
     const anchorSy = new Float32Array(n);
     const anchorSz = new Float32Array(n);
@@ -377,16 +350,7 @@ export class SimBridge {
     this.nodes = activeList.map((raw, idx) => {
       const fid = raw.field_id || raw.subfield_id;
       const zIdx = fieldMap.has(fid) ? fieldMap.get(fid) : 0;
-      const zone = this.zones[zIdx] || { cx: 0, cy: 0, sx: 0, sy: 1, sz: 0 };
-
-      const x0 =
-        raw.initX !== undefined && Math.abs(raw.initX) < 1000
-          ? raw.initX
-          : (rand() - 0.5) * 300;
-      const y0 =
-        raw.initY !== undefined && Math.abs(raw.initY) < 1000
-          ? raw.initY
-          : (rand() - 0.5) * 300;
+      const zone = this.zones[zIdx] || { sx: 0, sy: 1, sz: 0 };
 
       const pre = positionLookup ? positionLookup.get(String(raw.id)) : null;
       let sx0 = pre ? pre[0] : raw.sx !== undefined ? raw.sx : (rand() - 0.5) * 2;
@@ -397,14 +361,10 @@ export class SimBridge {
       sy0 /= len;
       sz0 /= len;
 
-      initX[idx] = x0;
-      initY[idx] = y0;
       initSx[idx] = sx0;
       initSy[idx] = sy0;
       initSz[idx] = sz0;
 
-      anchorX[idx] = raw.anchorX !== undefined ? raw.anchorX : zone.cx || 0;
-      anchorY[idx] = raw.anchorY !== undefined ? raw.anchorY : zone.cy || 0;
       anchorSx[idx] = raw.anchor_sx !== undefined ? raw.anchor_sx : zone.sx || sx0;
       anchorSy[idx] = raw.anchor_sy !== undefined ? raw.anchor_sy : zone.sy || sy0;
       anchorSz[idx] = raw.anchor_sz !== undefined ? raw.anchor_sz : zone.sz || sz0;
@@ -463,13 +423,9 @@ export class SimBridge {
       }
 
       const transfers = [
-        initX.buffer,
-        initY.buffer,
         initSx.buffer,
         initSy.buffer,
         initSz.buffer,
-        anchorX.buffer,
-        anchorY.buffer,
         anchorSx.buffer,
         anchorSy.buffer,
         anchorSz.buffer,
@@ -483,15 +439,10 @@ export class SimBridge {
       this.worker.postMessage(
         {
           type: 'load_graph',
-          isGlobe,
           params: filteredParams,
-          initX,
-          initY,
           initSx,
           initSy,
           initSz,
-          anchorX,
-          anchorY,
           anchorSx,
           anchorSy,
           anchorSz,
@@ -506,16 +457,11 @@ export class SimBridge {
       return;
     }
 
-    this.universe.set_view_mode(isGlobe);
     this.syncAllParams(params);
     this.universe.load_graph(
-      initX,
-      initY,
       initSx,
       initSy,
       initSz,
-      anchorX,
-      anchorY,
       anchorSx,
       anchorSy,
       anchorSz,
@@ -537,14 +483,6 @@ export class SimBridge {
       out[id] = [round6(views.sx[i]), round6(views.sy[i]), round6(views.sz[i])];
     }
     return out;
-  }
-
-  setViewMode(isGlobe) {
-    if (this.useWorker && this.worker) {
-      this.worker.postMessage({ type: 'set_view_mode', isGlobe: !!isGlobe });
-      return;
-    }
-    if (this.universe) this.universe.set_view_mode(!!isGlobe);
   }
 
   setParam(k, v) {
@@ -584,15 +522,15 @@ export class SimBridge {
     if (this.universe) this.universe.reheat();
   }
 
-  scramble(seed, isGlobe) {
+  scramble(seed) {
     this.hasStepResult = false;
     this.lastTemp = 1.0;
     const s = seed >>> 0;
     if (this.useWorker && this.worker) {
-      this.worker.postMessage({ type: 'scramble', seed: s, isGlobe: !!isGlobe });
+      this.worker.postMessage({ type: 'scramble', seed: s });
       return;
     }
-    if (this.universe) this.universe.scramble(s, !!isGlobe);
+    if (this.universe) this.universe.scramble(s);
   }
 
   setDraggedNode(idx) {
@@ -636,6 +574,7 @@ export class SimBridge {
 
   freeze() {
     this.hasStepResult = false;
+    this.lastTemp = 0.0;
     if (this.useWorker && this.worker) {
       this.worker.postMessage({ type: 'freeze' });
       return;
@@ -673,8 +612,6 @@ export class SimBridge {
     }
     const count = this.universe.node_count();
     const buf = this.wasm.memory.buffer;
-    const xPtr = this.universe.x_ptr();
-    const yPtr = this.universe.y_ptr();
     const sxPtr = this.universe.sx_ptr();
     const syPtr = this.universe.sy_ptr();
     const szPtr = this.universe.sz_ptr();
@@ -686,22 +623,18 @@ export class SimBridge {
       this._cachedDirectViews.count === count &&
       this._cachedDirectBuf === buf &&
       p &&
-      p[0] === xPtr &&
-      p[1] === yPtr &&
-      p[2] === sxPtr &&
-      p[3] === syPtr &&
-      p[4] === szPtr &&
-      p[5] === rPtr
+      p[0] === sxPtr &&
+      p[1] === syPtr &&
+      p[2] === szPtr &&
+      p[3] === rPtr
     ) {
       return this._cachedDirectViews;
     }
 
     this._cachedDirectBuf = buf;
-    this._cachedDirectPtrs = [xPtr, yPtr, sxPtr, syPtr, szPtr, rPtr];
+    this._cachedDirectPtrs = [sxPtr, syPtr, szPtr, rPtr];
     this._cachedDirectViews = {
       count,
-      x: new Float32Array(buf, xPtr, count),
-      y: new Float32Array(buf, yPtr, count),
       sx: new Float32Array(buf, sxPtr, count),
       sy: new Float32Array(buf, syPtr, count),
       sz: new Float32Array(buf, szPtr, count),
