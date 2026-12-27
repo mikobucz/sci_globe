@@ -11,10 +11,6 @@ pub struct RawZone {
     pub name: String,
     pub color: String,
     #[serde(default)]
-    pub cx: f32,
-    #[serde(default)]
-    pub cy: f32,
-    #[serde(default)]
     pub sx: f32,
     #[serde(default)]
     pub sy: f32,
@@ -23,7 +19,6 @@ pub struct RawZone {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(non_snake_case)]
 pub struct RawNode {
     pub id: String,
     pub title: String,
@@ -41,14 +36,6 @@ pub struct RawNode {
     pub subfield_name: Option<String>,
     #[serde(default)]
     pub color: String,
-    #[serde(default)]
-    pub initX: Option<f32>,
-    #[serde(default)]
-    pub initY: Option<f32>,
-    #[serde(default)]
-    pub anchorX: Option<f32>,
-    #[serde(default)]
-    pub anchorY: Option<f32>,
     #[serde(default)]
     pub sx: Option<f32>,
     #[serde(default)]

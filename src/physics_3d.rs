@@ -8,6 +8,30 @@ use crate::pbd::resolve_collisions_3d;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pbd::resolve_collisions_3d_timed;
 use crate::spatial_grid::SpatialGrid3D;
+use std::cell::RefCell;
+
+thread_local! {
+    static INV_MASS_DEG_SCRATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Fast minimax approximation to `acos(x)` for `x in [-1, 1]`.
+/// Uses Eberly's cubic polynomial times `sqrt(1 - |x|)` with symmetry for negative inputs.
+/// Max error is ~6.7e-5 rad.
+#[inline(always)]
+fn fast_acos(x: f32) -> f32 {
+    let negate = x < 0.0;
+    let ax = x.abs().min(1.0);
+    let mut ret = -0.0187293;
+    ret = ret * ax + 0.0742610;
+    ret = ret * ax - 0.2121144;
+    ret = ret * ax + std::f32::consts::FRAC_PI_2;
+    ret *= (1.0 - ax).sqrt();
+    if negate {
+        std::f32::consts::PI - ret
+    } else {
+        ret
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Default)]
@@ -25,7 +49,7 @@ pub struct StepTimings {
 #[inline]
 fn geodesic_tangent(px: f32, py: f32, pz: f32, qx: f32, qy: f32, qz: f32) -> (f32, f32, f32, f32) {
     let dot = (px * qx + py * qy + pz * qz).clamp(-1.0, 1.0);
-    let theta = dot.acos();
+    let theta = fast_acos(dot);
     // Project q onto tangent plane at p: t = q - p * (p . q)
     let mut tx = qx - px * dot;
     let mut ty = qy - py * dot;
@@ -212,17 +236,15 @@ fn apply_nebula_repulsion(
 
             // Pad to a multiple of 4 with zero-weight far dummy entries so the 4-wide loop has no tail branch.
             let padded_len = (local_len + 3) & !3;
-            while local_fx.len() < padded_len {
-                local_fx.push(10.0);
-                local_fy.push(10.0);
-                local_fz.push(10.0);
-                local_fw.push(0.0);
-            }
+            local_fx.resize(padded_len, 10.0);
+            local_fy.resize(padded_len, 10.0);
+            local_fz.resize(padded_len, 10.0);
+            local_fw.resize(padded_len, 0.0);
 
-            let lfx_chunks = local_fx[..padded_len].chunks_exact(4);
-            let lfy_chunks = local_fy[..padded_len].chunks_exact(4);
-            let lfz_chunks = local_fz[..padded_len].chunks_exact(4);
-            let lfw_chunks = local_fw[..padded_len].chunks_exact(4);
+            let lfx = &local_fx[..padded_len];
+            let lfy = &local_fy[..padded_len];
+            let lfz = &local_fz[..padded_len];
+            let lfw = &local_fw[..padded_len];
 
             // 3. Apply exact C1-smooth repulsion to all nodes in (slot, a) via branchless 4-wide loop.
             for &node_u32 in nodes {
@@ -237,26 +259,23 @@ fn apply_nebula_repulsion(
                 let mut dvy = 0.0f32;
                 let mut dvz = 0.0f32;
 
-                for (((fx4, fy4), fz4), fw4) in lfx_chunks
-                    .clone()
-                    .zip(lfy_chunks.clone())
-                    .zip(lfz_chunks.clone())
-                    .zip(lfw_chunks.clone())
-                {
+                let mut c = 0;
+                while c < padded_len {
                     let mut acc_x = [0.0f32; 4];
                     let mut acc_y = [0.0f32; 4];
                     let mut acc_z = [0.0f32; 4];
                     for lane in 0..4 {
-                        let dx = fx4[lane] - ax;
-                        let dy = fy4[lane] - ay;
-                        let dz = fz4[lane] - az;
+                        let idx = c + lane;
+                        let dx = lfx[idx] - ax;
+                        let dy = lfy[idx] - ay;
+                        let dz = lfz[idx] - az;
                         let chord_sq = dx * dx + dy * dy + dz * dz;
                         let active = (chord_sq < r_cut_sq) & (chord_sq > 1e-6);
                         let safe_sq = if active { chord_sq } else { 1.0 };
                         let dist = safe_sq.sqrt();
                         let q = 1.0 - dist * inv_r_cut;
-                        let raw_factor = (fw4[lane] * q * q) / (dist * (dist + 0.05));
-                        let factor = if active { raw_factor } else { 0.0 };
+                        let w_masked = if active { lfw[idx] } else { 0.0 };
+                        let factor = (w_masked * q * q) / (safe_sq + 0.05 * dist);
                         acc_x[lane] = dx * factor;
                         acc_y[lane] = dy * factor;
                         acc_z[lane] = dz * factor;
@@ -264,6 +283,7 @@ fn apply_nebula_repulsion(
                     dvx -= (acc_x[0] + acc_x[1]) + (acc_x[2] + acc_x[3]);
                     dvy -= (acc_y[0] + acc_y[1]) + (acc_y[2] + acc_y[3]);
                     dvz -= (acc_z[0] + acc_z[1]) + (acc_z[2] + acc_z[3]);
+                    c += 4;
                 }
 
                 svx[i] += dvx;
@@ -442,12 +462,12 @@ fn step_3d_impl(
         }
         for f in 0..MAX_FIELDS {
             if c_count[f] > 0 {
-                let len = (cx_sum[f] * cx_sum[f] + cy_sum[f] * cy_sum[f] + cz_sum[f] * cz_sum[f])
+                let inv_len = 1.0 / (cx_sum[f] * cx_sum[f] + cy_sum[f] * cy_sum[f] + cz_sum[f] * cz_sum[f])
                     .sqrt()
                     .max(1e-5);
-                cx_sum[f] /= len;
-                cy_sum[f] /= len;
-                cz_sum[f] /= len;
+                cx_sum[f] *= inv_len;
+                cy_sum[f] *= inv_len;
+                cz_sum[f] *= inv_len;
             }
         }
     }
@@ -525,59 +545,71 @@ fn step_3d_impl(
     let k_spring = params.spring_stiffness * temperature * 0.38;
     let m = edge_u.len();
 
-    for e in 0..m {
-        let u = edge_u[e] as usize;
-        let v = edge_v[e] as usize;
+    if m > 0 {
+        INV_MASS_DEG_SCRATCH.with(|cell| {
+            let mut inv_mass_deg = cell.borrow_mut();
+            if inv_mass_deg.len() < n {
+                inv_mass_deg.resize(n, 0.0);
+            }
+            for i in 0..n {
+                inv_mass_deg[i] = deg_factor[i] / (mass[i] * 0.1 + 1.0);
+            }
 
-        let ux = sx[u];
-        let uy = sy[u];
-        let uz = sz[u];
-        let vx_pos = sx[v];
-        let vy_pos = sy[v];
-        let vz_pos = sz[v];
+            for e in 0..m {
+                let u = edge_u[e] as usize;
+                let v = edge_v[e] as usize;
 
-        let dot = (ux * vx_pos + uy * vy_pos + uz * vz_pos).clamp(-1.0, 1.0);
-        let ang_dist = dot.acos();
-        let target_ang = (r[u] + r[v] + params.spring_gap) * inv_globe;
+                let ux = sx[u];
+                let uy = sy[u];
+                let uz = sz[u];
+                let vx_pos = sx[v];
+                let vy_pos = sy[v];
+                let vz_pos = sz[v];
 
-        if ang_dist > target_ang {
-            let stretch = ang_dist - target_ang;
-            let w = if edge_is_cross[e] != 0 {
-                edge_weight[e] * params.bridge_mult
-            } else {
-                edge_weight[e]
-            };
-            let force = stretch * k_spring * w;
+                let dot = (ux * vx_pos + uy * vy_pos + uz * vz_pos).clamp(-1.0, 1.0);
+                let ang_dist = fast_acos(dot);
+                let target_ang = (r[u] + r[v] + params.spring_gap) * inv_globe;
 
-            let inv_u = deg_factor[u] / (mass[u] * 0.1 + 1.0);
-            let inv_v = deg_factor[v] / (mass[v] * 0.1 + 1.0);
+                if ang_dist > target_ang {
+                    let stretch = ang_dist - target_ang;
+                    let w = if edge_is_cross[e] != 0 {
+                        edge_weight[e] * params.bridge_mult
+                    } else {
+                        edge_weight[e]
+                    };
+                    let force = stretch * k_spring * w;
 
-            // Tangent direction at u toward v: t_u = v - u * dot
-            let tux = vx_pos - ux * dot;
-            let tuy = vy_pos - uy * dot;
-            let tuz = vz_pos - uz * dot;
-            let tu_len = (tux * tux + tuy * tuy + tuz * tuz).sqrt();
+                    let inv_u = inv_mass_deg[u];
+                    let inv_v = inv_mass_deg[v];
 
-            if tu_len > 1e-5 {
-                let inv_tu = 1.0 / tu_len;
-                if (u as i32) != dragged_idx {
-                    let fu = force * inv_u * inv_tu;
-                    svx[u] += tux * fu;
-                    svy[u] += tuy * fu;
-                    svz[u] += tuz * fu;
-                }
-                if (v as i32) != dragged_idx {
-                    // Tangent direction at v toward u: t_v = u - v * dot
-                    let tvx = ux - vx_pos * dot;
-                    let tvy = uy - vy_pos * dot;
-                    let tvz = uz - vz_pos * dot;
-                    let fv = force * inv_v * inv_tu; // |t_v| == |t_u| = sin(theta)
-                    svx[v] += tvx * fv;
-                    svy[v] += tvy * fv;
-                    svz[v] += tvz * fv;
+                    // Tangent direction at u toward v: t_u = v - u * dot
+                    let tux = vx_pos - ux * dot;
+                    let tuy = vy_pos - uy * dot;
+                    let tuz = vz_pos - uz * dot;
+                    let tu_len = (tux * tux + tuy * tuy + tuz * tuz).sqrt();
+
+                    if tu_len > 1e-5 {
+                        let inv_tu = 1.0 / tu_len;
+                        if (u as i32) != dragged_idx {
+                            let fu = force * inv_u * inv_tu;
+                            svx[u] += tux * fu;
+                            svy[u] += tuy * fu;
+                            svz[u] += tuz * fu;
+                        }
+                        if (v as i32) != dragged_idx {
+                            // Tangent direction at v toward u: t_v = u - v * dot
+                            let tvx = ux - vx_pos * dot;
+                            let tvy = uy - vy_pos * dot;
+                            let tvz = uz - vz_pos * dot;
+                            let fv = force * inv_v * inv_tu; // |t_v| == |t_u| = sin(theta)
+                            svx[v] += tvx * fv;
+                            svy[v] += tvy * fv;
+                            svz[v] += tvz * fv;
+                        }
+                    }
                 }
             }
-        }
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -623,10 +655,10 @@ fn step_3d_impl(
         svz[i] = vz * 0.85;
 
         // Normalize back to unit sphere S^2
-        let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
-        sx[i] = nx / len;
-        sy[i] = ny / len;
-        sz[i] = nz / len;
+        let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
+        sx[i] = nx * inv_len;
+        sy[i] = ny * inv_len;
+        sz[i] = nz * inv_len;
     }
 
     #[cfg(not(target_arch = "wasm32"))]

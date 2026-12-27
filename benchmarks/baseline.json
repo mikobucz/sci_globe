@@ -1,0 +1,78 @@
+{
+  "timestamp": "2026-12-27T16:53:43.442Z",
+  "git": {
+    "commit": "d9ae45f",
+    "dirty": true
+  },
+  "env": {
+    "node": "v24.14.0",
+    "platform": "win32",
+    "arch": "x64"
+  },
+  "metrics": {
+    "render_globe_2000": {
+      "value": 0.1041,
+      "unit": "ms",
+      "p95": 0.1669,
+      "mean": 0.1306
+    },
+    "render_globe_5000": {
+      "value": 0.279,
+      "unit": "ms",
+      "p95": 0.4332,
+      "mean": 0.242
+    },
+    "render_globe_5000_edges": {
+      "value": 0.2191,
+      "unit": "ms",
+      "p95": 0.3745,
+      "mean": 0.246
+    },
+    "wasm_load_graph_5000": {
+      "value": 0.892,
+      "unit": "ms",
+      "p95": 1.17
+    },
+    "wasm_scramble_5000": {
+      "value": 0.129,
+      "unit": "ms",
+      "p95": 0.234
+    },
+    "wasm_step_1000_neb0_0": {
+      "value": 539.6,
+      "unit": "us",
+      "p95": 868.6,
+      "mean": 533.9
+    },
+    "wasm_step_2000_neb0_0": {
+      "value": 1034.4,
+      "unit": "us",
+      "p95": 1582.6,
+      "mean": 1122.7
+    },
+    "wasm_step_5000_neb0_0": {
+      "value": 4783,
+      "unit": "us",
+      "p95": 5548.4,
+      "mean": 4749.9
+    },
+    "wasm_step_1000_neb0_4": {
+      "value": 534.2,
+      "unit": "us",
+      "p95": 826.6,
+      "mean": 590.6
+    },
+    "wasm_step_2000_neb0_4": {
+      "value": 1384.7,
+      "unit": "us",
+      "p95": 1869.5,
+      "mean": 1478.3
+    },
+    "wasm_step_5000_neb0_4": {
+      "value": 4861.7,
+      "unit": "us",
+      "p95": 6258.5,
+      "mean": 5045.7
+    }
+  }
+}

@@ -57,6 +57,39 @@ export function unprojectScreenToSphere(clientX, clientY, globeRotation, camera,
 }
 
 const DEPTH_BUCKETS = 1024;
+const TWO_PI = Math.PI * 2;
+const DEG_TO_RAD = Math.PI / 180;
+
+// Precomputed unit-circle tables for the cartographic graticule (lat -60..60 step 30, lon 0..360 step 6)
+const GRATICULE_LAT_COUNT = 5;
+const GRATICULE_LAT_COS = new Float64Array(GRATICULE_LAT_COUNT);
+const GRATICULE_LAT_SIN = new Float64Array(GRATICULE_LAT_COUNT);
+for (let i = 0; i < GRATICULE_LAT_COUNT; i++) {
+  const radLat = (-60 + i * 30) * DEG_TO_RAD;
+  GRATICULE_LAT_COS[i] = Math.cos(radLat);
+  GRATICULE_LAT_SIN[i] = Math.sin(radLat);
+}
+
+const GRATICULE_LON_COUNT = 61;
+const GRATICULE_LON_COS = new Float64Array(GRATICULE_LON_COUNT);
+const GRATICULE_LON_SIN = new Float64Array(GRATICULE_LON_COUNT);
+for (let j = 0; j < GRATICULE_LON_COUNT; j++) {
+  const radLon = (j * 6) * DEG_TO_RAD;
+  GRATICULE_LON_COS[j] = Math.cos(radLon);
+  GRATICULE_LON_SIN[j] = Math.sin(radLon);
+}
+
+const shortTitleCache = new WeakMap();
+
+function getShortTitle(node) {
+  const title = node.title;
+  if (title.length <= 26) return title;
+  const cached = shortTitleCache.get(node);
+  if (cached && cached.title === title) return cached.short;
+  const short = title.substring(0, 24) + '...';
+  shortTitleCache.set(node, { title, short });
+  return short;
+}
 
 export class AtlasRenderer {
   constructor(canvas) {
@@ -133,10 +166,18 @@ export class AtlasRenderer {
     const { camera, globeRotation, params, hoveredNode, selectedNode } = state;
     const cx = camera.x;
     const cy = camera.y;
+    const cameraScale = camera.scale;
     const globeRadius = params.globeRadius || GLOBE_RADIUS;
-    const r = globeRadius * camera.scale;
+    const r = globeRadius * cameraScale;
+    const cosY = Math.cos(globeRotation.y);
+    const sinY = Math.sin(globeRotation.y);
+    const cosX = Math.cos(globeRotation.x);
+    const sinX = Math.sin(globeRotation.x);
     const n = views.count;
     this.ensureCapacity(n);
+    const projX = this.projX;
+    const projY = this.projY;
+    const projDepth = this.projDepth;
 
     // 1. Planet body & cartographic graticule
     ctx.save();
@@ -154,33 +195,31 @@ export class AtlasRenderer {
 
     ctx.fillStyle = globeGrad;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r, 0, TWO_PI);
     ctx.fill();
 
     ctx.strokeStyle = '#1d222d';
     ctx.lineWidth = 1;
-    for (let lat = -60; lat <= 60; lat += 30) {
+    for (let i = 0; i < GRATICULE_LAT_COUNT; i++) {
       ctx.beginPath();
-      const radLat = (lat * Math.PI) / 180;
-      const cosLat = Math.cos(radLat);
-      const sinLat = Math.sin(radLat);
+      const cosLat = GRATICULE_LAT_COS[i];
+      const sinLat = GRATICULE_LAT_SIN[i];
       let penDown = false;
-      for (let lon = 0; lon <= 360; lon += 6) {
-        const radLon = (lon * Math.PI) / 180;
-        const p = projectSphere(
-          cosLat * Math.sin(radLon),
-          sinLat,
-          cosLat * Math.cos(radLon),
-          globeRotation,
-          camera,
-          globeRadius
-        );
-        if (p.depth > 0) {
+      for (let j = 0; j < GRATICULE_LON_COUNT; j++) {
+        const sx = cosLat * GRATICULE_LON_SIN[j];
+        const sz = cosLat * GRATICULE_LON_COS[j];
+        const x1 = sx * cosY - sz * sinY;
+        const z1 = sx * sinY + sz * cosY;
+        const z2 = sinLat * sinX + z1 * cosX;
+        if (z2 > 0) {
+          const y2 = sinLat * cosX - z1 * sinX;
+          const gx = cx + x1 * r;
+          const gy = cy - y2 * r;
           if (!penDown) {
-            ctx.moveTo(p.x, p.y);
+            ctx.moveTo(gx, gy);
             penDown = true;
           } else {
-            ctx.lineTo(p.x, p.y);
+            ctx.lineTo(gx, gy);
           }
         } else {
           penDown = false;
@@ -192,15 +231,11 @@ export class AtlasRenderer {
     ctx.strokeStyle = '#2d3342';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r, 0, TWO_PI);
     ctx.stroke();
     ctx.restore();
 
     // Project all nodes from Wasm SoA buffers
-    const cosY = Math.cos(globeRotation.y);
-    const sinY = Math.sin(globeRotation.y);
-    const cosX = Math.cos(globeRotation.x);
-    const sinX = Math.sin(globeRotation.x);
     const sxArr = views.sx;
     const syArr = views.sy;
     const szArr = views.sz;
@@ -215,9 +250,9 @@ export class AtlasRenderer {
       const y2 = sy * cosX - z1 * sinX;
       const z2 = sy * sinX + z1 * cosX;
 
-      this.projX[i] = cx + x1 * r;
-      this.projY[i] = cy - y2 * r;
-      this.projDepth[i] = z2;
+      projX[i] = cx + x1 * r;
+      projY[i] = cy - y2 * r;
+      projDepth[i] = z2;
     }
 
     // 2. Citation edges on sphere
@@ -230,9 +265,9 @@ export class AtlasRenderer {
       for (let i = 0; i < edges.length; i++) {
         const u = edges[i].uIdx;
         const v = edges[i].vIdx;
-        if (this.projDepth[u] > 0 && this.projDepth[v] > 0) {
-          ctx.moveTo(this.projX[u], this.projY[u]);
-          ctx.lineTo(this.projX[v], this.projY[v]);
+        if (projDepth[u] > 0 && projDepth[v] > 0) {
+          ctx.moveTo(projX[u], projY[u]);
+          ctx.lineTo(projX[v], projY[v]);
         }
       }
       ctx.stroke();
@@ -242,24 +277,26 @@ export class AtlasRenderer {
     connectedSet.clear();
     if (active) {
       const aIdx = active.idx;
-      const ax = this.projX[aIdx];
-      const ay = this.projY[aIdx];
-      const aDepth = this.projDepth[aIdx];
+      const ax = projX[aIdx];
+      const ay = projY[aIdx];
+      const aDepth = projDepth[aIdx];
+      const connections = active.connections;
+      const nodeMap = bridge.nodeMap;
 
       ctx.strokeStyle = active.color;
       ctx.lineWidth = 2.0;
-      for (let k = 0; k < active.connections.length; k++) {
-        const cid = active.connections[k];
-        const t = bridge.nodeMap.get(cid);
+      for (let k = 0; k < connections.length; k++) {
+        const cid = connections[k];
+        const t = nodeMap.get(cid);
         if (!t) continue;
-        connectedSet.add(t.idx);
         const tIdx = t.idx;
-        if (aDepth > -0.2 || this.projDepth[tIdx] > -0.2) {
+        connectedSet.add(tIdx);
+        if (aDepth > -0.2 || projDepth[tIdx] > -0.2) {
+          const tx = projX[tIdx];
+          const ty = projY[tIdx];
           ctx.beginPath();
           ctx.moveTo(ax, ay);
-          const mx = (ax + this.projX[tIdx]) * 0.5;
-          const my = (ay + this.projY[tIdx]) * 0.5;
-          ctx.quadraticCurveTo(mx, my, this.projX[tIdx], this.projY[tIdx]);
+          ctx.quadraticCurveTo((ax + tx) * 0.5, (ay + ty) * 0.5, tx, ty);
           ctx.stroke();
         }
       }
@@ -271,11 +308,12 @@ export class AtlasRenderer {
       this.sortNodesByDepth(n);
     }
     const ord = this.order;
-    const depths = this.projDepth;
 
     const activeFieldId = state.activeFieldId || null;
     const nodes = bridge.nodes;
     let currentAlpha = 1.0;
+    let currentFillStyle = '';
+    let currentStrokeStyle = '';
     let currentLineWidth = -1;
     let currentFontSize = -1;
     let labelAlignSet = false;
@@ -283,9 +321,9 @@ export class AtlasRenderer {
     for (let k = 0; k < n; k++) {
       const idx = ord[k];
       const node = nodes[idx];
-      const px = this.projX[idx];
-      const py = this.projY[idx];
-      const depth = depths[idx];
+      const px = projX[idx];
+      const py = projY[idx];
+      const depth = projDepth[idx];
       const nr = rArr[idx];
 
       const isHovered = hoveredNode === node;
@@ -306,21 +344,29 @@ export class AtlasRenderer {
         currentAlpha = alpha;
       }
 
-      const rad = Math.max(3.0, nr * camera.scale);
+      const rad = Math.max(3.0, nr * cameraScale);
       ctx.beginPath();
-      ctx.arc(px, py, rad, 0, Math.PI * 2);
-      ctx.fillStyle = node.color;
+      ctx.arc(px, py, rad, 0, TWO_PI);
+      const nodeColor = node.color;
+      if (nodeColor !== currentFillStyle) {
+        ctx.fillStyle = nodeColor;
+        currentFillStyle = nodeColor;
+      }
       ctx.fill();
 
       if (currentLineWidth !== 1.0) {
         ctx.lineWidth = 1.0;
         currentLineWidth = 1.0;
       }
-      ctx.strokeStyle = isSelected
+      const strokeColor = isSelected
         ? '#ffffff'
         : isHovered
         ? '#58a6ff'
         : '#080a0d';
+      if (strokeColor !== currentStrokeStyle) {
+        ctx.strokeStyle = strokeColor;
+        currentStrokeStyle = strokeColor;
+      }
       ctx.stroke();
 
       const isGiant = nr >= 22.0 && matchesField;
@@ -337,19 +383,23 @@ export class AtlasRenderer {
           ctx.textBaseline = 'top';
           labelAlignSet = true;
         }
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = '#0e1013';
+        if (currentFillStyle !== '#ffffff') {
+          ctx.fillStyle = '#ffffff';
+          currentFillStyle = '#ffffff';
+        }
+        if (currentStrokeStyle !== '#0e1013') {
+          ctx.strokeStyle = '#0e1013';
+          currentStrokeStyle = '#0e1013';
+        }
         if (currentLineWidth !== 2.5) {
           ctx.lineWidth = 2.5;
           currentLineWidth = 2.5;
         }
 
-        const title =
-          node.title.length > 26
-            ? node.title.substring(0, 24) + '...'
-            : node.title;
-        ctx.strokeText(title, px, py + rad + 3);
-        ctx.fillText(title, px, py + rad + 3);
+        const title = getShortTitle(node);
+        const labelY = py + rad + 3;
+        ctx.strokeText(title, px, labelY);
+        ctx.fillText(title, px, labelY);
       }
     }
 

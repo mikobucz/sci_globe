@@ -100,7 +100,7 @@ struct PbdScratch {
     /// Per-cell `[start, end]` range in `ordered_nodes` / `ordered_pos_r` (all `[0, 0]` between passes).
     cell_span: Vec<[u32; 2]>,
     ordered_nodes: Vec<u32>,
-    /// Cell-sorted `[sx, sy, sz, r]` for contiguous L1-friendly distance rejection.
+    /// Cell-sorted `[sx, sy, sz, eff_r]` where `eff_r = (r + 0.5 * collision_margin) * inv_globe`.
     ordered_pos_r: Vec<[f32; 4]>,
 }
 
@@ -345,25 +345,25 @@ fn resolve_cell_pair(
     svz: &mut [f32],
     inv_mass: &[f32],
     field_idx: &[u16],
-    inv_globe: f32,
-    collision_margin: f32,
     same_hardness: f32,
     cross_hardness: f32,
     dragged_idx: i32,
-) {
+) -> bool {
     let [sb, eb] = cell_span[nc];
     if sb >= eb {
-        return;
+        return false;
     }
     let start_b = sb as usize;
     let end_b = eb as usize;
+    let mut collided = false;
     for p in start_a..end_a {
         let i = ordered_nodes[p] as usize;
         let mut pa = ordered_pos_r[p];
-        let ar_margin = pa[3] + collision_margin;
+        let ar = pa[3];
+        let mut moved_p = false;
         for q in start_b..end_b {
             let pb = ordered_pos_r[q];
-            let max_chord = (ar_margin + pb[3]) * inv_globe;
+            let max_chord = ar + pb[3];
             let dx = pb[0] - pa[0];
             if dx.abs() >= max_chord {
                 continue;
@@ -406,15 +406,20 @@ fn resolve_cell_pair(
                 pa[0] = sx[i];
                 pa[1] = sy[i];
                 pa[2] = sz[i];
-                ordered_pos_r[p][0] = pa[0];
-                ordered_pos_r[p][1] = pa[1];
-                ordered_pos_r[p][2] = pa[2];
                 ordered_pos_r[q][0] = sx[j];
                 ordered_pos_r[q][1] = sy[j];
                 ordered_pos_r[q][2] = sz[j];
+                moved_p = true;
+                collided = true;
             }
         }
+        if moved_p {
+            ordered_pos_r[p][0] = pa[0];
+            ordered_pos_r[p][1] = pa[1];
+            ordered_pos_r[p][2] = pa[2];
+        }
     }
+    collided
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -487,7 +492,10 @@ fn resolve_collisions_3d_impl(
             cell_span.resize(total_cells, [0, 0]);
         }
 
-        for _pass in 0..2 {
+        let half_margin = 0.5 * collision_margin;
+
+        for pass in 0..2 {
+            let mut any_collision = false;
             #[cfg(not(target_arch = "wasm32"))]
             let tg = timers.as_ref().map(|_| std::time::Instant::now());
 
@@ -548,7 +556,7 @@ fn resolve_collisions_3d_impl(
                     let c = c_u32 as usize;
                     let pos = cell_span[c][1] as usize;
                     ordered_nodes[pos] = i as u32;
-                    ordered_pos_r[pos] = [sx[i], sy[i], sz[i], r[i]];
+                    ordered_pos_r[pos] = [sx[i], sy[i], sz[i], (r[i] + half_margin) * inv_globe];
                     cell_span[c][1] = (pos + 1) as u32;
                 }
             } else {
@@ -556,7 +564,7 @@ fn resolve_collisions_3d_impl(
                     let c = node_cell[i] as usize;
                     let pos = cell_span[c][1] as usize;
                     ordered_nodes[pos] = i as u32;
-                    ordered_pos_r[pos] = [sx[i], sy[i], sz[i], r[i]];
+                    ordered_pos_r[pos] = [sx[i], sy[i], sz[i], (r[i] + half_margin) * inv_globe];
                     cell_span[c][1] = (pos + 1) as u32;
                 }
             }
@@ -580,10 +588,11 @@ fn resolve_collisions_3d_impl(
                 for p in start_a..end_a {
                     let i = ordered_nodes[p] as usize;
                     let mut pa = ordered_pos_r[p];
-                    let ar_margin = pa[3] + collision_margin;
+                    let ar = pa[3];
+                    let mut moved_p = false;
                     for q in (p + 1)..end_a {
                         let pb = ordered_pos_r[q];
-                        let max_chord = (ar_margin + pb[3]) * inv_globe;
+                        let max_chord = ar + pb[3];
                         let dx = pb[0] - pa[0];
                         if dx.abs() >= max_chord {
                             continue;
@@ -626,13 +635,17 @@ fn resolve_collisions_3d_impl(
                             pa[0] = sx[i];
                             pa[1] = sy[i];
                             pa[2] = sz[i];
-                            ordered_pos_r[p][0] = pa[0];
-                            ordered_pos_r[p][1] = pa[1];
-                            ordered_pos_r[p][2] = pa[2];
                             ordered_pos_r[q][0] = sx[j];
                             ordered_pos_r[q][1] = sy[j];
                             ordered_pos_r[q][2] = sz[j];
+                            moved_p = true;
+                            any_collision = true;
                         }
+                    }
+                    if moved_p {
+                        ordered_pos_r[p][0] = pa[0];
+                        ordered_pos_r[p][1] = pa[1];
+                        ordered_pos_r[p][2] = pa[2];
                     }
                 }
 
@@ -644,10 +657,10 @@ fn resolve_collisions_3d_impl(
 
                 // (+1, 0, 0)
                 if cx + 1 < dim {
-                    resolve_cell_pair(
+                    any_collision |= resolve_cell_pair(
                         start_a, end_a, c + 1, cell_span, ordered_nodes, ordered_pos_r,
                         sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
-                        inv_globe, collision_margin, same_hardness, cross_hardness, dragged_idx,
+                        same_hardness, cross_hardness, dragged_idx,
                     );
                 }
 
@@ -655,22 +668,22 @@ fn resolve_collisions_3d_impl(
                 if cy + 1 < dim {
                     let y_nc = c + dim;
                     if cx > 0 {
-                        resolve_cell_pair(
+                        any_collision |= resolve_cell_pair(
                             start_a, end_a, y_nc - 1, cell_span, ordered_nodes, ordered_pos_r,
                             sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
-                            inv_globe, collision_margin, same_hardness, cross_hardness, dragged_idx,
+                            same_hardness, cross_hardness, dragged_idx,
                         );
                     }
-                    resolve_cell_pair(
+                    any_collision |= resolve_cell_pair(
                         start_a, end_a, y_nc, cell_span, ordered_nodes, ordered_pos_r,
                         sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
-                        inv_globe, collision_margin, same_hardness, cross_hardness, dragged_idx,
+                        same_hardness, cross_hardness, dragged_idx,
                     );
                     if cx + 1 < dim {
-                        resolve_cell_pair(
+                        any_collision |= resolve_cell_pair(
                             start_a, end_a, y_nc + 1, cell_span, ordered_nodes, ordered_pos_r,
                             sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
-                            inv_globe, collision_margin, same_hardness, cross_hardness, dragged_idx,
+                            same_hardness, cross_hardness, dragged_idx,
                         );
                     }
                 }
@@ -685,10 +698,10 @@ fn resolve_collisions_3d_impl(
                     for ny in ny_start..=ny_end {
                         let yz_off = z_off + ny * dim;
                         for nx in nx_start..=nx_end {
-                            resolve_cell_pair(
+                            any_collision |= resolve_cell_pair(
                                 start_a, end_a, yz_off + nx, cell_span, ordered_nodes, ordered_pos_r,
                                 sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
-                                inv_globe, collision_margin, same_hardness, cross_hardness, dragged_idx,
+                                same_hardness, cross_hardness, dragged_idx,
                             );
                         }
                     }
@@ -713,7 +726,7 @@ fn resolve_collisions_3d_impl(
                     let mut hx = sx[h];
                     let mut hy = sy[h];
                     let mut hz = sz[h];
-                    let hr_margin = r[h] + collision_margin;
+                    let hr = (r[h] + half_margin) * inv_globe;
 
                     let box_cells = (x_end - x_start + 1) * (y_end - y_start + 1) * (z_end - z_start + 1);
                     if box_cells < normal_count {
@@ -726,7 +739,7 @@ fn resolve_collisions_3d_impl(
                                     if sb < eb {
                                         for q in (sb as usize)..(eb as usize) {
                                             let pb = ordered_pos_r[q];
-                                            let max_chord = (hr_margin + pb[3]) * inv_globe;
+                                            let max_chord = hr + pb[3];
                                             let dx = pb[0] - hx;
                                             if dx.abs() >= max_chord {
                                                 continue;
@@ -772,6 +785,7 @@ fn resolve_collisions_3d_impl(
                                                 ordered_pos_r[q][0] = sx[j];
                                                 ordered_pos_r[q][1] = sy[j];
                                                 ordered_pos_r[q][2] = sz[j];
+                                                any_collision = true;
                                             }
                                         }
                                     }
@@ -781,7 +795,7 @@ fn resolve_collisions_3d_impl(
                     } else {
                         for q in 0..normal_count {
                             let pb = ordered_pos_r[q];
-                            let max_chord = (hr_margin + pb[3]) * inv_globe;
+                            let max_chord = hr + pb[3];
                             let dx = pb[0] - hx;
                             if dx.abs() >= max_chord {
                                 continue;
@@ -827,6 +841,7 @@ fn resolve_collisions_3d_impl(
                                 ordered_pos_r[q][0] = sx[j];
                                 ordered_pos_r[q][1] = sy[j];
                                 ordered_pos_r[q][2] = sz[j];
+                                any_collision = true;
                             }
                         }
                     }
@@ -855,6 +870,7 @@ fn resolve_collisions_3d_impl(
                             cross_hardness,
                             dragged_idx,
                         );
+                        any_collision = true;
                     }
                 }
             }
@@ -866,15 +882,19 @@ fn resolve_collisions_3d_impl(
 
             // Re-project onto unit sphere S^2 after each PBD pass
             for i in 0..n {
-                let len = (sx[i] * sx[i] + sy[i] * sy[i] + sz[i] * sz[i]).sqrt().max(1e-6);
-                sx[i] /= len;
-                sy[i] /= len;
-                sz[i] /= len;
+                let inv_len = 1.0 / (sx[i] * sx[i] + sy[i] * sy[i] + sz[i] * sz[i]).sqrt().max(1e-6);
+                sx[i] *= inv_len;
+                sy[i] *= inv_len;
+                sz[i] *= inv_len;
             }
 
             #[cfg(not(target_arch = "wasm32"))]
             if let (Some(t1), Some((_, pbd_us))) = (tp, timers.as_mut()) {
                 **pbd_us += t1.elapsed().as_secs_f64() * 1e6;
+            }
+
+            if pass == 0 && !any_collision {
+                break;
             }
         }
     });

@@ -149,12 +149,12 @@ impl Universe {
         self.sy = init_sy.to_vec();
         self.sz = init_sz.to_vec();
         for i in 0..n {
-            let len = (self.sx[i] * self.sx[i] + self.sy[i] * self.sy[i] + self.sz[i] * self.sz[i])
+            let inv_len = 1.0 / (self.sx[i] * self.sx[i] + self.sy[i] * self.sy[i] + self.sz[i] * self.sz[i])
                 .sqrt()
                 .max(1e-6);
-            self.sx[i] /= len;
-            self.sy[i] /= len;
-            self.sz[i] /= len;
+            self.sx[i] *= inv_len;
+            self.sy[i] *= inv_len;
+            self.sz[i] *= inv_len;
         }
         self.svx = vec![0.0; n];
         self.svy = vec![0.0; n];
@@ -231,9 +231,11 @@ impl Universe {
             let theta = node_rng.next_f32() * std::f32::consts::TAU;
             let rad = (1.0 - u * u).max(0.0).sqrt();
 
-            let px = rad * theta.cos();
+            let (sin_t, cos_t) = theta.sin_cos();
+
+            let px = rad * cos_t;
             let py = u;
-            let pz = rad * theta.sin();
+            let pz = rad * sin_t;
 
             // Rotate by random SO(3) matrix
             let x1 = px * ca - pz * sa;
