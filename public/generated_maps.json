@@ -1,5 +1,27 @@
 [
   {
+    "computeTime": "26.4s",
+    "dataset": "global50k",
+    "datasetSeed": 1337,
+    "globeRadius": 1410.0,
+    "id": "pack_45695_809186",
+    "metaFile": "generated/pack_45695_809186.meta.json",
+    "metrics": {
+      "fps": "15.2",
+      "knnPurity": "52.8%",
+      "trappedPct": "25.13%"
+    },
+    "name": "Global 50k (standalone preview)",
+    "onlyConnected": true,
+    "positionsFile": "generated/pack_45695_809186.bin",
+    "preset": "test 4",
+    "sampleCount": 45695,
+    "scrambleSeed": 809186,
+    "source": "Terminal CLI (sci_globe-cli)",
+    "standalone": true,
+    "timestamp": "CLI run"
+  },
+  {
     "computeTime": "32.7s",
     "dataset": "global",
     "datasetSeed": 1337,

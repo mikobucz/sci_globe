@@ -21,11 +21,13 @@ public/global_50k.json
 # Temporary diagnostic dumps
 /reports/*.json
 
-# Unused banner variant and local map snapshots (keep the 4k demo snapshot)
+# Unused banner variant and local map snapshots (keep demo snapshot & 45k preview pack)
 assets/banner_futura.png
 public/generated/*.json
 public/generated/*.bin
 !public/generated/map_4000_42.json
+!public/generated/pack_45695_809186.bin
+!public/generated/pack_45695_809186.meta.json
 
 # macOS & IDE
 .DS_Store
