@@ -1,19 +1,38 @@
 // Saved Maps drawer, precomputed snapshot import/export, and instant map loading.
 
-import { parseSnapshotPayload } from './wasm_loader.js';
+import { parseSnapshotPayload } from './snapshot_io.js';
 import { escapeHtml, MAX_BROWSER_PAPERS } from './params.js';
 import { syncInputsWithParams } from './ui_sidebar.js';
+
+function applyMapOverrides(params, source, includeDataset = false) {
+  if (!source) return;
+  if (includeDataset && source.dataset) params.dataset = source.dataset;
+  for (const key of ['datasetSeed', 'scrambleSeed', 'globeRadius', 'onlyConnected']) {
+    if (source[key] !== undefined) params[key] = source[key];
+  }
+}
+
+function finishLoadedMap(ctx, isStandalonePack, frozenLabel) {
+  const { state, bridge, dom, renderDisciplineLegend, markSimFrozen, resetCameraView } = ctx;
+  state.activeFieldId = null;
+  state.isStandalonePack = isStandalonePack;
+  syncInputsWithParams(state);
+  dom.nodeCountEl.innerText = `${bridge.nodes.length.toLocaleString()} papers`;
+  renderDisciplineLegend();
+  markSimFrozen(frozenLabel);
+  resetCameraView();
+}
 
 export async function ensureDatasetLoaded(ctx) {
   const { state, bridge } = ctx;
   state.params.dataset = 'global';
   if (!bridge.fullRawData || bridge.allAvailableNodes.length === 0) {
-    await bridge.loadDatasetFile('global');
+    await bridge.loadDatasetFile();
   }
 }
 
 export async function applySnapshotPayload(ctx, rawJson, fallbackMeta = {}) {
-  const { state, bridge, dom, renderDisciplineLegend, markSimFrozen, resetCameraView } = ctx;
+  const { state, bridge } = ctx;
   const { positionsMap, meta } = parseSnapshotPayload(rawJson);
   if (positionsMap.size === 0) {
     throw new Error('No valid coordinates (id -> x,y,z) found in file.');
@@ -31,14 +50,7 @@ export async function applySnapshotPayload(ctx, rawJson, fallbackMeta = {}) {
     throw new Error('None of the paper IDs in the file match the selected dataset.');
   }
   state.params.sampleCount = res.loadedCount;
-  state.activeFieldId = null;
-  state.isStandalonePack = false;
-
-  syncInputsWithParams(state);
-  dom.nodeCountEl.innerText = `${bridge.nodes.length.toLocaleString()} papers`;
-  renderDisciplineLegend();
-  markSimFrozen();
-  resetCameraView();
+  finishLoadedMap(ctx, false);
   return res;
 }
 
@@ -62,11 +74,7 @@ export async function applyGeneratedMap(ctx, mapData) {
 
   if (mapData.positionsFile && mapData.metaFile) {
     selectMatchingPreset();
-    if (mapData.dataset) state.params.dataset = mapData.dataset;
-    if (mapData.datasetSeed !== undefined) state.params.datasetSeed = mapData.datasetSeed;
-    if (mapData.scrambleSeed !== undefined) state.params.scrambleSeed = mapData.scrambleSeed;
-    if (mapData.globeRadius !== undefined) state.params.globeRadius = mapData.globeRadius;
-    if (mapData.onlyConnected !== undefined) state.params.onlyConnected = mapData.onlyConnected;
+    applyMapOverrides(state.params, mapData, true);
 
     const [posResp, metaResp] = await Promise.all([
       fetch(`${mapData.positionsFile}?_t=${Date.now()}`),
@@ -81,25 +89,15 @@ export async function applyGeneratedMap(ctx, mapData) {
     if (metaJson.globeRadius !== undefined) state.params.globeRadius = metaJson.globeRadius;
     if (metaJson.onlyConnected !== undefined) state.params.onlyConnected = metaJson.onlyConnected;
 
-    const res = ctx.bridge.loadStandalonePack(state.params, metaJson, posBuffer);
+    ctx.bridge.loadStandalonePack(state.params, metaJson, posBuffer);
     state.params.sampleCount = Math.min(MAX_BROWSER_PAPERS, Math.max(100, state.params.sampleCount || 1000));
-    state.activeFieldId = null;
-    state.isStandalonePack = true;
-
-    syncInputsWithParams(state);
-    ctx.dom.nodeCountEl.innerText = `${ctx.bridge.nodes.length.toLocaleString()} papers`;
-    ctx.renderDisciplineLegend();
-    ctx.markSimFrozen('Preview (standalone pack)');
-    resetCameraView();
+    finishLoadedMap(ctx, true, 'Preview (standalone pack)');
     return;
   }
 
   if (mapData.snapshotFile) {
     selectMatchingPreset();
-    if (mapData.datasetSeed !== undefined) state.params.datasetSeed = mapData.datasetSeed;
-    if (mapData.scrambleSeed !== undefined) state.params.scrambleSeed = mapData.scrambleSeed;
-    if (mapData.globeRadius !== undefined) state.params.globeRadius = mapData.globeRadius;
-    if (mapData.onlyConnected !== undefined) state.params.onlyConnected = mapData.onlyConnected;
+    applyMapOverrides(state.params, mapData);
 
     const resp = await fetch(`${mapData.snapshotFile}?_t=${Date.now()}`);
     if (!resp.ok) throw new Error(`Failed to fetch snapshot: ${mapData.snapshotFile}`);
@@ -113,13 +111,10 @@ export async function applyGeneratedMap(ctx, mapData) {
 
   if (mapData.params) Object.assign(state.params, mapData.params);
   state.params.dataset = 'global';
-  if (mapData.datasetSeed !== undefined) state.params.datasetSeed = mapData.datasetSeed;
-  if (mapData.scrambleSeed !== undefined) state.params.scrambleSeed = mapData.scrambleSeed;
+  applyMapOverrides(state.params, mapData);
   if (mapData.sampleCount !== undefined) {
     state.params.sampleCount = Math.min(MAX_BROWSER_PAPERS, Math.max(100, mapData.sampleCount));
   }
-  if (mapData.globeRadius !== undefined) state.params.globeRadius = mapData.globeRadius;
-  if (mapData.onlyConnected !== undefined) state.params.onlyConnected = mapData.onlyConnected;
   state.isStandalonePack = false;
 
   syncInputsWithParams(state);

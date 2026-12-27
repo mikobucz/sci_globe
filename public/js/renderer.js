@@ -2,10 +2,6 @@
 
 export const GLOBE_RADIUS = 660;
 
-export function getGlobeRadius(state) {
-  return (state && state.params && state.params.globeRadius) ? state.params.globeRadius : GLOBE_RADIUS;
-}
-
 export function projectSphere(sx, sy, sz, globeRotation, camera, globeRadius = GLOBE_RADIUS) {
   const cosY = Math.cos(globeRotation.y);
   const sinY = Math.sin(globeRotation.y);

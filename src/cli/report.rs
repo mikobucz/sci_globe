@@ -316,6 +316,67 @@ pub fn write_full_dump(json_path: &str, full: &FullDumpReport) {
     }
 }
 
+fn params_json_with_radius(params: &SimParams, globe_radius: f32) -> serde_json::Value {
+    let mut val = serde_json::to_value(SerializableSimParams::from(params)).unwrap_or_default();
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("globeRadius".to_string(), serde_json::json!(globe_radius));
+    }
+    val
+}
+
+#[allow(clippy::too_many_arguments)]
+fn base_map_entry(
+    map_id: &str,
+    map_name: &str,
+    preset: &str,
+    final_dataset: &str,
+    sample_count: usize,
+    final_ds_seed: u32,
+    final_scramble_seed: u32,
+    final_only_conn: bool,
+    globe_radius: f32,
+    rep: &LayoutDiagnosticReport,
+) -> serde_json::Value {
+    let elapsed_sec = rep.profile.total_us / 1_000_000.0;
+    let fps = if rep.profile.total_us > 0.0 {
+        (rep.profile.steps_executed as f64) / elapsed_sec
+    } else {
+        0.0
+    };
+    serde_json::json!({
+        "id": map_id,
+        "name": map_name,
+        "preset": preset,
+        "dataset": final_dataset,
+        "sampleCount": sample_count,
+        "datasetSeed": final_ds_seed,
+        "scrambleSeed": final_scramble_seed,
+        "onlyConnected": final_only_conn,
+        "globeRadius": globe_radius,
+        "computeTime": format!("{:.1}s", elapsed_sec),
+        "source": "Terminal CLI (sci_globe-cli)",
+        "timestamp": "CLI run",
+        "metrics": {
+            "knnPurity": format!("{:.1}%", rep.knn_field_purity_pct),
+            "trappedPct": format!("{:.2}%", rep.trapped_pct),
+            "fps": format!("{:.1}", fps)
+        }
+    })
+}
+
+fn upsert_generated_map_entry(map_id: &str, entry: serde_json::Value) -> bool {
+    let mut maps_list: Vec<serde_json::Value> = fs::read_to_string("public/generated_maps.json")
+        .ok()
+        .and_then(|c| serde_json::from_str(&c).ok())
+        .unwrap_or_default();
+    maps_list.retain(|m| m.get("id").and_then(|v| v.as_str()) != Some(map_id));
+    maps_list.insert(0, entry);
+    serde_json::to_string_pretty(&maps_list)
+        .ok()
+        .and_then(|s| fs::write("public/generated_maps.json", s).ok())
+        .is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn save_generated_map(
     map_name: &str,
@@ -327,16 +388,11 @@ pub fn save_generated_map(
     scen: &LoadedScenario,
     rep: &LayoutDiagnosticReport,
 ) {
-    let elapsed_sec = rep.profile.total_us / 1_000_000.0;
-    let fps = if rep.profile.total_us > 0.0 {
-        (rep.profile.steps_executed as f64) / elapsed_sec
-    } else {
-        0.0
-    };
-    let map_id = format!("map_{}_{}", scen.nodes.len(), final_scramble_seed);
-
-    let mut positions = serde_json::Map::with_capacity(scen.nodes.len());
+    let n = scen.nodes.len();
+    let map_id = format!("map_{}_{}", n, final_scramble_seed);
     let round6 = |v: f32| -> f64 { ((v as f64) * 1_000_000.0).round() / 1_000_000.0 };
+
+    let mut positions = serde_json::Map::with_capacity(n);
     for node in &scen.nodes {
         let idx = node.idx;
         positions.insert(
@@ -349,31 +405,15 @@ pub fn save_generated_map(
         );
     }
 
-    let up = &scen.universe.params;
     let snapshot_rel = format!("generated/{}.json", map_id);
     let snapshot_disk = format!("public/{}", snapshot_rel);
     let snapshot_payload = serde_json::json!({
         "version": 1,
         "dataset": final_dataset,
-        "sampleCount": scen.nodes.len(),
+        "sampleCount": n,
         "onlyConnected": final_only_conn,
         "globeRadius": scen.universe.globe_radius,
-        "params": {
-            "radiusScale": up.radius_scale,
-            "anchorStrength": up.anchor_strength,
-            "subfieldCohesion": up.subfield_cohesion,
-            "ghostAnnealing": up.ghost_annealing,
-            "nebulaRepulsion": up.nebula_repulsion,
-            "nebulaCutoff": up.nebula_cutoff,
-            "springStiffness": up.spring_stiffness,
-            "degreeNorm": up.degree_norm,
-            "bridgeMult": up.bridge_mult,
-            "springGap": up.spring_gap,
-            "sizeExponent": up.size_exponent,
-            "massExponent": up.mass_exponent,
-            "collisionMargin": up.collision_margin,
-            "globeRadius": scen.universe.globe_radius
-        },
+        "params": params_json_with_radius(&scen.universe.params, scen.universe.globe_radius),
         "positions": positions
     });
 
@@ -383,27 +423,20 @@ pub fn save_generated_map(
         .and_then(|s| fs::write(&snapshot_disk, s).ok())
         .is_some();
 
-    let mut new_entry = serde_json::json!({
-        "id": map_id,
-        "name": map_name,
-        "preset": preset,
-        "dataset": final_dataset,
-        "sampleCount": scen.nodes.len(),
-        "datasetSeed": final_ds_seed,
-        "scrambleSeed": final_scramble_seed,
-        "onlyConnected": final_only_conn,
-        "globeRadius": scen.universe.globe_radius,
-        "computeTime": format!("{:.1}s", elapsed_sec),
-        "source": "Terminal CLI (sci_globe-cli)",
-        "timestamp": "CLI run",
-        "metrics": {
-            "knnPurity": format!("{:.1}%", rep.knn_field_purity_pct),
-            "trappedPct": format!("{:.2}%", rep.trapped_pct),
-            "fps": format!("{:.1}", fps)
-        }
-    });
+    let mut entry = base_map_entry(
+        &map_id,
+        map_name,
+        preset,
+        final_dataset,
+        n,
+        final_ds_seed,
+        final_scramble_seed,
+        final_only_conn,
+        scen.universe.globe_radius,
+        rep,
+    );
     if snapshot_saved {
-        if let Some(obj) = new_entry.as_object_mut() {
+        if let Some(obj) = entry.as_object_mut() {
             obj.insert(
                 "snapshotFile".to_string(),
                 serde_json::Value::String(snapshot_rel),
@@ -411,16 +444,7 @@ pub fn save_generated_map(
         }
     }
 
-    let mut maps_list: Vec<serde_json::Value> = Vec::new();
-    if let Ok(content) = fs::read_to_string("public/generated_maps.json") {
-        if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&content) {
-            maps_list = arr;
-        }
-    }
-    maps_list.retain(|m| m.get("id").and_then(|v| v.as_str()) != Some(&map_id));
-    maps_list.insert(0, new_entry);
-    if let Ok(serialized) = serde_json::to_string_pretty(&maps_list) {
-        let _ = fs::write("public/generated_maps.json", serialized);
+    if upsert_generated_map_entry(&map_id, entry) {
         println!("\n[Zapisano mape do public/generated_maps.json pod nazwa: '{}']", map_name);
         if snapshot_saved {
             println!("[Zapisano gotowy stan wspolrzednych do {}]", snapshot_disk);
@@ -461,78 +485,38 @@ pub fn save_standalone_pack(
     scen: &LoadedScenario,
     rep: &LayoutDiagnosticReport,
 ) {
-    let elapsed_sec = rep.profile.total_us / 1_000_000.0;
-    let fps = if rep.profile.total_us > 0.0 {
-        (rep.profile.steps_executed as f64) / elapsed_sec
-    } else {
-        0.0
-    };
-    let map_id = format!("pack_{}_{}", scen.nodes.len(), final_scramble_seed);
     let n = scen.nodes.len();
-
+    let map_id = format!("pack_{}_{}", n, final_scramble_seed);
     let bin_bytes = encode_positions_bin(
         &scen.universe.sx[..n],
         &scen.universe.sy[..n],
         &scen.universe.sz[..n],
     );
 
-    let mut ids = Vec::with_capacity(n);
-    let mut titles = Vec::with_capacity(n);
-    let mut citations = Vec::with_capacity(n);
-    let mut years = Vec::with_capacity(n);
-    let mut field_idx = Vec::with_capacity(n);
-    for node in &scen.nodes {
-        ids.push(node.id.as_str());
-        titles.push(node.title.as_str());
-        citations.push(node.citations.round() as i64);
-        years.push(node.year);
-        field_idx.push(node.field_idx);
-    }
-
     let zones_json: Vec<serde_json::Value> = scen
         .zones
         .iter()
         .map(|z| {
             serde_json::json!({
-                "id": z.id,
-                "name": z.name,
-                "color": z.color,
-                "sx": z.sx,
-                "sy": z.sy,
-                "sz": z.sz
+                "id": z.id, "name": z.name, "color": z.color,
+                "sx": z.sx, "sy": z.sy, "sz": z.sz
             })
         })
         .collect();
 
-    let up = &scen.universe.params;
     let meta_payload = serde_json::json!({
         "version": 1,
         "dataset": final_dataset,
         "sampleCount": n,
         "onlyConnected": final_only_conn,
         "globeRadius": scen.universe.globe_radius,
-        "params": {
-            "radiusScale": up.radius_scale,
-            "anchorStrength": up.anchor_strength,
-            "subfieldCohesion": up.subfield_cohesion,
-            "ghostAnnealing": up.ghost_annealing,
-            "nebulaRepulsion": up.nebula_repulsion,
-            "nebulaCutoff": up.nebula_cutoff,
-            "springStiffness": up.spring_stiffness,
-            "degreeNorm": up.degree_norm,
-            "bridgeMult": up.bridge_mult,
-            "springGap": up.spring_gap,
-            "sizeExponent": up.size_exponent,
-            "massExponent": up.mass_exponent,
-            "collisionMargin": up.collision_margin,
-            "globeRadius": scen.universe.globe_radius
-        },
+        "params": params_json_with_radius(&scen.universe.params, scen.universe.globe_radius),
         "zones": zones_json,
-        "ids": ids,
-        "titles": titles,
-        "citations": citations,
-        "years": years,
-        "fieldIdx": field_idx
+        "ids": scen.nodes.iter().map(|node| node.id.as_str()).collect::<Vec<_>>(),
+        "titles": scen.nodes.iter().map(|node| node.title.as_str()).collect::<Vec<_>>(),
+        "citations": scen.nodes.iter().map(|node| node.citations.round() as i64).collect::<Vec<_>>(),
+        "years": scen.nodes.iter().map(|node| node.year).collect::<Vec<_>>(),
+        "fieldIdx": scen.nodes.iter().map(|node| node.field_idx).collect::<Vec<_>>()
     });
 
     let bin_rel = format!("generated/{}.bin", map_id);
@@ -553,39 +537,25 @@ pub fn save_standalone_pack(
         return;
     }
 
-    let new_entry = serde_json::json!({
-        "id": map_id,
-        "name": map_name,
-        "preset": preset,
-        "dataset": final_dataset,
-        "sampleCount": n,
-        "datasetSeed": final_ds_seed,
-        "scrambleSeed": final_scramble_seed,
-        "onlyConnected": final_only_conn,
-        "globeRadius": scen.universe.globe_radius,
-        "computeTime": format!("{:.1}s", elapsed_sec),
-        "source": "Terminal CLI (sci_globe-cli)",
-        "timestamp": "CLI run",
-        "standalone": true,
-        "positionsFile": bin_rel,
-        "metaFile": meta_rel,
-        "metrics": {
-            "knnPurity": format!("{:.1}%", rep.knn_field_purity_pct),
-            "trappedPct": format!("{:.2}%", rep.trapped_pct),
-            "fps": format!("{:.1}", fps)
-        }
-    });
-
-    let mut maps_list: Vec<serde_json::Value> = Vec::new();
-    if let Ok(content) = fs::read_to_string("public/generated_maps.json") {
-        if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&content) {
-            maps_list = arr;
-        }
+    let mut entry = base_map_entry(
+        &map_id,
+        map_name,
+        preset,
+        final_dataset,
+        n,
+        final_ds_seed,
+        final_scramble_seed,
+        final_only_conn,
+        scen.universe.globe_radius,
+        rep,
+    );
+    if let Some(obj) = entry.as_object_mut() {
+        obj.insert("standalone".to_string(), serde_json::Value::Bool(true));
+        obj.insert("positionsFile".to_string(), serde_json::Value::String(bin_rel));
+        obj.insert("metaFile".to_string(), serde_json::Value::String(meta_rel));
     }
-    maps_list.retain(|m| m.get("id").and_then(|v| v.as_str()) != Some(&map_id));
-    maps_list.insert(0, new_entry);
-    if let Ok(serialized) = serde_json::to_string_pretty(&maps_list) {
-        let _ = fs::write("public/generated_maps.json", serialized);
+
+    if upsert_generated_map_entry(&map_id, entry) {
         println!(
             "\n[Zapisano standalone pack do public/generated_maps.json pod nazwa: '{}']",
             map_name

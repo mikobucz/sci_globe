@@ -8,9 +8,88 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
 #[inline]
-fn geodesic_rad(u: &Universe, i: usize, j: usize) -> f32 {
+pub(crate) fn geodesic_rad(u: &Universe, i: usize, j: usize) -> f32 {
     let dot = (u.sx[i] * u.sx[j] + u.sy[i] * u.sy[j] + u.sz[i] * u.sz[j]).clamp(-1.0, 1.0);
     dot.acos()
+}
+
+pub(crate) fn for_each_grid_neighbor(
+    grid: &SpatialGrid3D,
+    x: f32,
+    y: f32,
+    z: f32,
+    mut f: impl FnMut(usize),
+) {
+    let dim = grid.dim;
+    let dim_i = dim as i32;
+    let dim_sq = dim * dim;
+    let (cx, cy, cz) = grid.cell_coords(x, y, z);
+    for dz in -1..=1 {
+        let nz = cz as i32 + dz;
+        if nz < 0 || nz >= dim_i {
+            continue;
+        }
+        let z_off = (nz as usize) * dim_sq;
+        for dy in -1..=1 {
+            let ny = cy as i32 + dy;
+            if ny < 0 || ny >= dim_i {
+                continue;
+            }
+            let yz_off = z_off + (ny as usize) * dim;
+            for dx in -1..=1 {
+                let nx = cx as i32 + dx;
+                if nx < 0 || nx >= dim_i {
+                    continue;
+                }
+                let mut cand = grid.head[yz_off + (nx as usize)];
+                while cand >= 0 {
+                    let idx = cand as usize;
+                    f(idx);
+                    cand = grid.next[idx];
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn build_island_grid(u: &Universe, max_r: f32) -> SpatialGrid3D {
+    let max_thresh_rad = island_threshold_rad(max_r, max_r, u.globe_radius);
+    let max_thresh_chord = (2.0 * (max_thresh_rad * 0.5).sin()).max(0.05);
+    let mut grid = SpatialGrid3D::new(16);
+    grid.rebuild_adaptive(&u.sx, &u.sy, &u.sz, max_thresh_chord, 32);
+    grid
+}
+
+pub(crate) fn collect_field_components(
+    u: &Universe,
+    grid: &SpatialGrid3D,
+    z_idx: usize,
+    f_nodes: &[usize],
+    visited: &mut [bool],
+) -> Vec<Vec<usize>> {
+    let mut components = Vec::new();
+    for &start in f_nodes {
+        if visited[start] {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut q = vec![start];
+        visited[start] = true;
+        while let Some(curr) = q.pop() {
+            comp.push(curr);
+            for_each_grid_neighbor(grid, u.sx[curr], u.sy[curr], u.sz[curr], |cand| {
+                if !visited[cand] && u.field_idx[cand] as usize == z_idx {
+                    let thresh_rad = island_threshold_rad(u.r[curr], u.r[cand], u.globe_radius);
+                    if geodesic_rad(u, curr, cand) <= thresh_rad {
+                        visited[cand] = true;
+                        q.push(cand);
+                    }
+                }
+            });
+        }
+        components.push(comp);
+    }
+    components
 }
 
 /// Find the `k` nearest neighbors of node `i` on S² without allocating an N×N matrix.
@@ -181,54 +260,24 @@ pub fn analyze_layout(scen: &LoadedScenario, profile: StepProfile, inspect_count
     let max_ov_chord = (2.0 * max_r / u.globe_radius).max(0.02);
     let mut ov_grid = SpatialGrid3D::new(24);
     ov_grid.rebuild_adaptive(&u.sx, &u.sy, &u.sz, max_ov_chord, 48);
-    let dim = ov_grid.dim;
-    let dim_i = dim as i32;
-    let dim_sq = dim * dim;
 
     for i in 0..n {
-        let (cx, cy, cz) = ov_grid.cell_coords(u.sx[i], u.sy[i], u.sz[i]);
-        let cxi = cx as i32;
-        let cyi = cy as i32;
-        let czi = cz as i32;
-        for dz in -1..=1 {
-            let nz = czi + dz;
-            if nz < 0 || nz >= dim_i {
-                continue;
-            }
-            let z_off = (nz as usize) * dim_sq;
-            for dy in -1..=1 {
-                let ny = cyi + dy;
-                if ny < 0 || ny >= dim_i {
-                    continue;
-                }
-                let yz_off = z_off + (ny as usize) * dim;
-                for dx in -1..=1 {
-                    let nx = cxi + dx;
-                    if nx < 0 || nx >= dim_i {
-                        continue;
-                    }
-                    let mut j_i32 = ov_grid.head[yz_off + (nx as usize)];
-                    while j_i32 >= 0 {
-                        let j = j_i32 as usize;
-                        if j > i {
-                            let arc_px = geodesic_rad(u, i, j) * u.globe_radius;
-                            let min_req_px = u.r[i] + u.r[j];
-                            if arc_px < min_req_px {
-                                let ov = min_req_px - arc_px;
-                                if ov > 0.25 {
-                                    physical_overlapping_pairs += 1;
-                                    overlap_sum_px += ov;
-                                    if ov > max_overlap_px {
-                                        max_overlap_px = ov;
-                                    }
-                                }
-                            }
+        for_each_grid_neighbor(&ov_grid, u.sx[i], u.sy[i], u.sz[i], |j| {
+            if j > i {
+                let arc_px = geodesic_rad(u, i, j) * u.globe_radius;
+                let min_req_px = u.r[i] + u.r[j];
+                if arc_px < min_req_px {
+                    let ov = min_req_px - arc_px;
+                    if ov > 0.25 {
+                        physical_overlapping_pairs += 1;
+                        overlap_sum_px += ov;
+                        if ov > max_overlap_px {
+                            max_overlap_px = ov;
                         }
-                        j_i32 = ov_grid.next[j];
                     }
                 }
             }
-        }
+        });
     }
 
     if n <= 2500 {
@@ -364,13 +413,7 @@ pub fn analyze_layout(scen: &LoadedScenario, profile: StepProfile, inspect_count
     };
 
     // 3. Continent Fragmentation per Discipline (O(N) BFS via SpatialGrid3D)
-    let max_thresh_rad = island_threshold_rad(max_r, max_r, u.globe_radius);
-    let max_thresh_chord = (2.0 * (max_thresh_rad * 0.5).sin()).max(0.05);
-    let mut cont_grid = SpatialGrid3D::new(16);
-    cont_grid.rebuild_adaptive(&u.sx, &u.sy, &u.sz, max_thresh_chord, 32);
-    let cdim = cont_grid.dim;
-    let cdim_i = cdim as i32;
-    let cdim_sq = cdim * cdim;
+    let cont_grid = build_island_grid(u, max_r);
 
     let mut discipline_continents = Vec::new();
     let mut visited = vec![false; n];
@@ -381,57 +424,11 @@ pub fn analyze_layout(scen: &LoadedScenario, profile: StepProfile, inspect_count
         if f_nodes.is_empty() {
             continue;
         }
-        let mut comp_sizes = Vec::new();
-
-        for &start in &f_nodes {
-            if visited[start] {
-                continue;
-            }
-            let mut q = vec![start];
-            visited[start] = true;
-            let mut c_size = 0usize;
-            while let Some(curr) = q.pop() {
-                c_size += 1;
-                let (cx, cy, cz) = cont_grid.cell_coords(u.sx[curr], u.sy[curr], u.sz[curr]);
-                let cxi = cx as i32;
-                let cyi = cy as i32;
-                let czi = cz as i32;
-                for dz in -1..=1 {
-                    let nz = czi + dz;
-                    if nz < 0 || nz >= cdim_i {
-                        continue;
-                    }
-                    let z_off = (nz as usize) * cdim_sq;
-                    for dy in -1..=1 {
-                        let ny = cyi + dy;
-                        if ny < 0 || ny >= cdim_i {
-                            continue;
-                        }
-                        let yz_off = z_off + (ny as usize) * cdim;
-                        for dx in -1..=1 {
-                            let nx = cxi + dx;
-                            if nx < 0 || nx >= cdim_i {
-                                continue;
-                            }
-                            let mut cand_i32 = cont_grid.head[yz_off + (nx as usize)];
-                            while cand_i32 >= 0 {
-                                let cand = cand_i32 as usize;
-                                if !visited[cand] && u.field_idx[cand] as usize == z_idx {
-                                    let thresh_rad =
-                                        island_threshold_rad(u.r[curr], u.r[cand], u.globe_radius);
-                                    if geodesic_rad(u, curr, cand) <= thresh_rad {
-                                        visited[cand] = true;
-                                        q.push(cand);
-                                    }
-                                }
-                                cand_i32 = cont_grid.next[cand];
-                            }
-                        }
-                    }
-                }
-            }
-            comp_sizes.push(c_size);
-        }
+        let mut comp_sizes: Vec<usize> =
+            collect_field_components(u, &cont_grid, z_idx, &f_nodes, &mut visited)
+                .into_iter()
+                .map(|c| c.len())
+                .collect();
         comp_sizes.sort_unstable_by(|a, b| b.cmp(a));
         let largest = comp_sizes.first().copied().unwrap_or(0);
         // Count significant islands (>= 3 papers)

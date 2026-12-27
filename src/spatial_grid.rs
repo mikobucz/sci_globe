@@ -76,13 +76,7 @@ impl SpatialGrid3D {
     }
 
     #[inline]
-    fn insert_nodes_impl(
-        &mut self,
-        sx: &[f32],
-        sy: &[f32],
-        sz: &[f32],
-        filter: Option<(&[f32], f32)>,
-    ) {
+    fn insert_nodes_impl(&mut self, sx: &[f32], sy: &[f32], sz: &[f32]) {
         let n = sx.len();
         if self.next.len() < n {
             self.next.resize(n, -1);
@@ -97,12 +91,6 @@ impl SpatialGrid3D {
         self.head[..total_cells].fill(-1);
 
         for i in 0..n {
-            if let Some((r, r_limit)) = filter {
-                if r[i] > r_limit {
-                    self.next[i] = -1;
-                    continue;
-                }
-            }
             let cx = (((sx[i] - self.min_coord) * self.inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
             let cy = (((sy[i] - self.min_coord) * self.inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
             let cz = (((sz[i] - self.min_coord) * self.inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
@@ -110,11 +98,6 @@ impl SpatialGrid3D {
             self.next[i] = self.head[cell_idx];
             self.head[cell_idx] = i as i32;
         }
-    }
-
-    #[inline]
-    pub fn rebuild(&mut self, sx: &[f32], sy: &[f32], sz: &[f32]) {
-        self.insert_nodes_impl(sx, sy, sz, None);
     }
 
     #[inline]
@@ -127,22 +110,7 @@ impl SpatialGrid3D {
         max_dim: usize,
     ) {
         self.set_adaptive_dim(target_cell_size, max_dim);
-        self.insert_nodes_impl(sx, sy, sz, None);
-    }
-
-    #[inline]
-    pub fn rebuild_adaptive_filtered(
-        &mut self,
-        sx: &[f32],
-        sy: &[f32],
-        sz: &[f32],
-        r: &[f32],
-        r_limit: f32,
-        target_cell_size: f32,
-        max_dim: usize,
-    ) {
-        self.set_adaptive_dim(target_cell_size, max_dim);
-        self.insert_nodes_impl(sx, sy, sz, Some((r, r_limit)));
+        self.insert_nodes_impl(sx, sy, sz);
     }
 
     #[inline]
@@ -376,7 +344,7 @@ mod tests {
         let sx = [-2.0, 0.0, 2.0];
         let sy = [0.0, 0.0, 0.0];
         let sz = [0.0, 0.0, 0.0];
-        grid.rebuild(&sx, &sy, &sz);
+        grid.rebuild_adaptive(&sx, &sy, &sz, 2.16 / 8.0, 8);
 
         let mut seen = Vec::new();
         for &head in &grid.head {
@@ -390,27 +358,6 @@ mod tests {
         assert_eq!(seen, vec![0, 1, 2]);
         assert_eq!(grid.cell_coords(-2.0, 0.0, 0.0).0, 0);
         assert_eq!(grid.cell_coords(2.0, 0.0, 0.0).0, grid.dim - 1);
-    }
-
-    #[test]
-    fn rebuild_adaptive_filtered_skips_nodes_above_limit() {
-        let mut grid = SpatialGrid3D::new(8);
-        let sx = [0.0, 0.1, 0.2];
-        let sy = [0.0, 0.0, 0.0];
-        let sz = [0.0, 0.0, 0.0];
-        let r = [2.0, 10.0, 3.0];
-
-        grid.rebuild_adaptive_filtered(&sx, &sy, &sz, &r, 5.0, 0.25, 16);
-        let mut seen = Vec::new();
-        for &head in &grid.head[..grid.dim * grid.dim * grid.dim] {
-            let mut cur = head;
-            while cur >= 0 {
-                seen.push(cur as usize);
-                cur = grid.next[cur as usize];
-            }
-        }
-        seen.sort_unstable();
-        assert_eq!(seen, vec![0, 2]);
     }
 
     #[test]

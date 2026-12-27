@@ -1,8 +1,11 @@
 # Exclude large data files, generated WASM artifacts, and build outputs from AI agent indexing/search
 public/global_data.json
 public/live_data.json
+public/global_50k.json
 public/generated/
 public/pkg/
+benchmarks/history.jsonl
+__pycache__/
 target/
 assets/
 Cargo.lock

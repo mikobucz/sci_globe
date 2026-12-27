@@ -254,6 +254,140 @@ pub struct MapSnapshot {
     pub positions: HashMap<String, [f32; 3]>,
 }
 
+fn build_scenario(
+    zones: Vec<RawZone>,
+    edges: &[RawEdge],
+    active_list: Vec<&RawNode>,
+    params: SimParams,
+    positions: Option<&HashMap<String, [f32; 3]>>,
+    rng: Option<&mut Mulberry32>,
+    globe_radius: Option<f32>,
+    temperature: Option<f32>,
+) -> LoadedScenario {
+    let mut zone_map: HashMap<&str, usize> = HashMap::new();
+    for (idx, z) in zones.iter().enumerate() {
+        zone_map.insert(z.id.as_str(), idx);
+    }
+
+    let n = active_list.len();
+    let mut init_sx = Vec::with_capacity(n);
+    let mut init_sy = Vec::with_capacity(n);
+    let mut init_sz = Vec::with_capacity(n);
+    let mut anchor_sx = Vec::with_capacity(n);
+    let mut anchor_sy = Vec::with_capacity(n);
+    let mut anchor_sz = Vec::with_capacity(n);
+    let mut citations = Vec::with_capacity(n);
+    let mut field_idx = Vec::with_capacity(n);
+    let mut nodes_meta = Vec::with_capacity(n);
+    let mut id_to_idx: HashMap<&str, usize> = HashMap::with_capacity(n);
+    let mut rng_opt = rng;
+
+    for (idx, node) in active_list.iter().enumerate() {
+        let fid = node
+            .field_id
+            .as_deref()
+            .or(node.subfield_id.as_deref())
+            .unwrap_or("0");
+        let z_idx = zone_map.get(fid).copied().unwrap_or(0);
+        let z = zones.get(z_idx);
+
+        let (raw_x, raw_y, raw_z) = if let Some(pos_map) = positions {
+            let pos = pos_map.get(&node.id).copied().unwrap_or([0.0, 1.0, 0.0]);
+            (pos[0], pos[1], pos[2])
+        } else if let Some(r) = rng_opt.as_deref_mut() {
+            (
+                node.sx.unwrap_or_else(|| (r.next_f32() - 0.5) * 2.0),
+                node.sy.unwrap_or_else(|| (r.next_f32() - 0.5) * 2.0),
+                node.sz.unwrap_or_else(|| (r.next_f32() - 0.5) * 2.0),
+            )
+        } else {
+            (node.sx.unwrap_or(0.0), node.sy.unwrap_or(1.0), node.sz.unwrap_or(0.0))
+        };
+        let len = (raw_x * raw_x + raw_y * raw_y + raw_z * raw_z).sqrt().max(1e-6);
+        let sx0 = raw_x / len;
+        let sy0 = raw_y / len;
+        let sz0 = raw_z / len;
+
+        init_sx.push(sx0);
+        init_sy.push(sy0);
+        init_sz.push(sz0);
+
+        anchor_sx.push(node.anchor_sx.unwrap_or_else(|| z.map(|zv| zv.sx).unwrap_or(sx0)));
+        anchor_sy.push(node.anchor_sy.unwrap_or_else(|| z.map(|zv| zv.sy).unwrap_or(sy0)));
+        anchor_sz.push(node.anchor_sz.unwrap_or_else(|| z.map(|zv| zv.sz).unwrap_or(sz0)));
+
+        citations.push(node.citations.max(1.0));
+        field_idx.push(z_idx as u16);
+
+        let fname = node
+            .field_name
+            .clone()
+            .or_else(|| node.subfield_name.clone())
+            .or_else(|| z.map(|zv| zv.name.clone()))
+            .unwrap_or_else(|| "Science".to_string());
+
+        id_to_idx.insert(node.id.as_str(), idx);
+        nodes_meta.push(NodeMeta {
+            idx,
+            id: node.id.clone(),
+            title: node.title.clone(),
+            year: node.year.unwrap_or(0),
+            citations: node.citations,
+            field_idx: z_idx as u16,
+            field_name: fname,
+        });
+    }
+
+    let mut edge_u = Vec::new();
+    let mut edge_v = Vec::new();
+    let mut edge_w = Vec::new();
+    let mut adj = vec![Vec::new(); n];
+
+    for e in edges {
+        if let (Some(&u), Some(&v)) = (
+            id_to_idx.get(e.source.as_str()),
+            id_to_idx.get(e.target.as_str()),
+        ) {
+            if u != v {
+                edge_u.push(u as u32);
+                edge_v.push(v as u32);
+                edge_w.push(e.weight);
+                adj[u].push(v);
+                adj[v].push(u);
+            }
+        }
+    }
+
+    let mut universe = Universe::new();
+    universe.params = params;
+    if let Some(r) = globe_radius {
+        universe.globe_radius = r;
+    }
+    universe.load_graph(
+        &init_sx,
+        &init_sy,
+        &init_sz,
+        &anchor_sx,
+        &anchor_sy,
+        &anchor_sz,
+        &citations,
+        &field_idx,
+        &edge_u,
+        &edge_v,
+        &edge_w,
+    );
+    if let Some(t) = temperature {
+        universe.temperature = t;
+    }
+
+    LoadedScenario {
+        universe,
+        zones,
+        nodes: nodes_meta,
+        adj,
+    }
+}
+
 pub fn load_scenario_from_snapshot(
     snapshot_path: &str,
     dataset_override: Option<&str>,
@@ -294,124 +428,26 @@ pub fn load_scenario_from_snapshot(
         ));
     }
 
-    let mut zone_map: HashMap<&str, usize> = HashMap::new();
-    for (idx, z) in raw.zones.iter().enumerate() {
-        zone_map.insert(z.id.as_str(), idx);
-    }
-
     let n = active_list.len();
-    let mut init_sx = Vec::with_capacity(n);
-    let mut init_sy = Vec::with_capacity(n);
-    let mut init_sz = Vec::with_capacity(n);
-    let mut anchor_sx = Vec::with_capacity(n);
-    let mut anchor_sy = Vec::with_capacity(n);
-    let mut anchor_sz = Vec::with_capacity(n);
-    let mut citations = Vec::with_capacity(n);
-    let mut field_idx = Vec::with_capacity(n);
-    let mut nodes_meta = Vec::with_capacity(n);
-    let mut id_to_idx: HashMap<&str, usize> = HashMap::with_capacity(n);
-
-    for (idx, node) in active_list.iter().enumerate() {
-        let fid = node
-            .field_id
-            .as_deref()
-            .or(node.subfield_id.as_deref())
-            .unwrap_or("0");
-        let z_idx = zone_map.get(fid).copied().unwrap_or(0);
-        let z = raw.zones.get(z_idx);
-
-        let pos = snap.positions.get(&node.id).copied().unwrap_or([0.0, 1.0, 0.0]);
-        let len = (pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2])
-            .sqrt()
-            .max(1e-6);
-        let sx0 = pos[0] / len;
-        let sy0 = pos[1] / len;
-        let sz0 = pos[2] / len;
-
-        init_sx.push(sx0);
-        init_sy.push(sy0);
-        init_sz.push(sz0);
-
-        anchor_sx.push(node.anchor_sx.unwrap_or_else(|| z.map(|zv| zv.sx).unwrap_or(sx0)));
-        anchor_sy.push(node.anchor_sy.unwrap_or_else(|| z.map(|zv| zv.sy).unwrap_or(sy0)));
-        anchor_sz.push(node.anchor_sz.unwrap_or_else(|| z.map(|zv| zv.sz).unwrap_or(sz0)));
-
-        citations.push(node.citations.max(1.0));
-        field_idx.push(z_idx as u16);
-
-        let fname = node
-            .field_name
-            .clone()
-            .or_else(|| node.subfield_name.clone())
-            .or_else(|| z.map(|zv| zv.name.clone()))
-            .unwrap_or_else(|| "Science".to_string());
-
-        id_to_idx.insert(node.id.as_str(), idx);
-        nodes_meta.push(NodeMeta {
-            idx,
-            id: node.id.clone(),
-            title: node.title.clone(),
-            year: node.year.unwrap_or(0),
-            citations: node.citations,
-            field_idx: z_idx as u16,
-            field_name: fname,
-        });
-    }
-
-    let mut edge_u = Vec::new();
-    let mut edge_v = Vec::new();
-    let mut edge_w = Vec::new();
-    let mut adj = vec![Vec::new(); n];
-
-    for e in &raw.edges {
-        if let (Some(&u), Some(&v)) = (
-            id_to_idx.get(e.source.as_str()),
-            id_to_idx.get(e.target.as_str()),
-        ) {
-            if u != v {
-                edge_u.push(u as u32);
-                edge_v.push(v as u32);
-                edge_w.push(e.weight);
-                adj[u].push(v);
-                adj[v].push(u);
-            }
-        }
-    }
-
-    let mut universe = Universe::new();
-    universe.params = params;
-    universe.globe_radius = snap.globeRadius.unwrap_or_else(|| {
+    let globe_radius = snap.globeRadius.unwrap_or_else(|| {
         if n > 10_000 {
             ((660.0 * ((n as f32) / 10_000.0).sqrt()) / 10.0).round() * 10.0
         } else {
             660.0
         }
     });
-    universe.load_graph(
-        &init_sx,
-        &init_sy,
-        &init_sz,
-        &anchor_sx,
-        &anchor_sy,
-        &anchor_sz,
-        &citations,
-        &field_idx,
-        &edge_u,
-        &edge_v,
-        &edge_w,
-    );
-    universe.temperature = 0.0;
 
-    Ok((
-        LoadedScenario {
-            universe,
-            zones: raw.zones,
-            nodes: nodes_meta,
-            adj,
-        },
-        snap,
-        ds_name,
-    ))
+    let scen = build_scenario(
+        raw.zones,
+        &raw.edges,
+        active_list,
+        params,
+        Some(&snap.positions),
+        None,
+        Some(globe_radius),
+        Some(0.0),
+    );
+    Ok((scen, snap, ds_name))
 }
 
 pub fn load_scenario_from_file(
@@ -480,112 +516,16 @@ pub fn load_scenario_from_file(
         active_list.retain(|n| connected_sub_ids.contains(n.id.as_str()));
     }
 
-    let mut zone_map: HashMap<&str, usize> = HashMap::new();
-    for (idx, z) in raw.zones.iter().enumerate() {
-        zone_map.insert(z.id.as_str(), idx);
-    }
-
-    let n = active_list.len();
-    let mut init_sx = Vec::with_capacity(n);
-    let mut init_sy = Vec::with_capacity(n);
-    let mut init_sz = Vec::with_capacity(n);
-    let mut anchor_sx = Vec::with_capacity(n);
-    let mut anchor_sy = Vec::with_capacity(n);
-    let mut anchor_sz = Vec::with_capacity(n);
-    let mut citations = Vec::with_capacity(n);
-    let mut field_idx = Vec::with_capacity(n);
-    let mut nodes_meta = Vec::with_capacity(n);
-    let mut id_to_idx: HashMap<&str, usize> = HashMap::with_capacity(n);
-
-    for (idx, node) in active_list.iter().enumerate() {
-        let fid = node
-            .field_id
-            .as_deref()
-            .or(node.subfield_id.as_deref())
-            .unwrap_or("0");
-        let z_idx = zone_map.get(fid).copied().unwrap_or(0);
-        let z = raw.zones.get(z_idx);
-
-        let mut sx0 = node.sx.unwrap_or_else(|| (rng.next_f32() - 0.5) * 2.0);
-        let mut sy0 = node.sy.unwrap_or_else(|| (rng.next_f32() - 0.5) * 2.0);
-        let mut sz0 = node.sz.unwrap_or_else(|| (rng.next_f32() - 0.5) * 2.0);
-        let len = (sx0 * sx0 + sy0 * sy0 + sz0 * sz0).sqrt().max(1e-6);
-        sx0 /= len;
-        sy0 /= len;
-        sz0 /= len;
-
-        init_sx.push(sx0);
-        init_sy.push(sy0);
-        init_sz.push(sz0);
-
-        anchor_sx.push(node.anchor_sx.unwrap_or_else(|| z.map(|zv| zv.sx).unwrap_or(sx0)));
-        anchor_sy.push(node.anchor_sy.unwrap_or_else(|| z.map(|zv| zv.sy).unwrap_or(sy0)));
-        anchor_sz.push(node.anchor_sz.unwrap_or_else(|| z.map(|zv| zv.sz).unwrap_or(sz0)));
-
-        citations.push(node.citations.max(1.0));
-        field_idx.push(z_idx as u16);
-
-        let fname = node
-            .field_name
-            .clone()
-            .or_else(|| node.subfield_name.clone())
-            .or_else(|| z.map(|zv| zv.name.clone()))
-            .unwrap_or_else(|| "Science".to_string());
-
-        id_to_idx.insert(node.id.as_str(), idx);
-        nodes_meta.push(NodeMeta {
-            idx,
-            id: node.id.clone(),
-            title: node.title.clone(),
-            year: node.year.unwrap_or(0),
-            citations: node.citations,
-            field_idx: z_idx as u16,
-            field_name: fname,
-        });
-    }
-
-    let mut edge_u = Vec::new();
-    let mut edge_v = Vec::new();
-    let mut edge_w = Vec::new();
-    let mut adj = vec![Vec::new(); n];
-
-    for e in &raw.edges {
-        if let (Some(&u), Some(&v)) = (
-            id_to_idx.get(e.source.as_str()),
-            id_to_idx.get(e.target.as_str()),
-        ) {
-            if u != v {
-                edge_u.push(u as u32);
-                edge_v.push(v as u32);
-                edge_w.push(e.weight);
-                adj[u].push(v);
-                adj[v].push(u);
-            }
-        }
-    }
-
-    let mut universe = Universe::new();
-    universe.params = params;
-    universe.load_graph(
-        &init_sx,
-        &init_sy,
-        &init_sz,
-        &anchor_sx,
-        &anchor_sy,
-        &anchor_sz,
-        &citations,
-        &field_idx,
-        &edge_u,
-        &edge_v,
-        &edge_w,
-    );
-
-    Ok(LoadedScenario {
-        universe,
-        zones: raw.zones,
-        nodes: nodes_meta,
-        adj,
-    })
+    Ok(build_scenario(
+        raw.zones,
+        &raw.edges,
+        active_list,
+        params,
+        None,
+        Some(&mut rng),
+        None,
+        None,
+    ))
 }
 
 #[cfg(test)]

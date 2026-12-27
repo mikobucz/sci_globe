@@ -1,8 +1,7 @@
 //! 3D spherical island cartography (connected spatial clusters, purity, TF-IDF keywords).
 
 use super::data::LoadedScenario;
-use super::layout::{island_threshold_rad, xyz_to_lat_lon};
-use crate::spatial_grid::SpatialGrid3D;
+use super::layout::{build_island_grid, collect_field_components, geodesic_rad, xyz_to_lat_lon};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -85,13 +84,7 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
     }
 
     let max_r = u.r.iter().copied().fold(4.0f32, f32::max);
-    let max_thresh_rad = island_threshold_rad(max_r, max_r, u.globe_radius);
-    let max_thresh_chord = (2.0 * (max_thresh_rad * 0.5).sin()).max(0.05);
-    let mut isl_grid = SpatialGrid3D::new(16);
-    isl_grid.rebuild_adaptive(&u.sx, &u.sy, &u.sz, max_thresh_chord, 32);
-    let gdim = isl_grid.dim;
-    let gdim_i = gdim as i32;
-    let gdim_sq = gdim * gdim;
+    let isl_grid = build_island_grid(u, max_r);
 
     let mut dossiers = Vec::new();
     let mut island_members: Vec<Vec<usize>> = Vec::new();
@@ -106,63 +99,8 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
             continue;
         }
 
-        let mut components: Vec<Vec<usize>> = Vec::new();
-
-        for &start in &f_nodes {
-            if visited[start] {
-                continue;
-            }
-            let mut comp = Vec::new();
-            let mut q = vec![start];
-            visited[start] = true;
-            while let Some(curr) = q.pop() {
-                comp.push(curr);
-                let ax = u.sx[curr];
-                let ay = u.sy[curr];
-                let az = u.sz[curr];
-                let (cx, cy, cz) = isl_grid.cell_coords(ax, ay, az);
-                let cxi = cx as i32;
-                let cyi = cy as i32;
-                let czi = cz as i32;
-                for dz in -1..=1 {
-                    let nz = czi + dz;
-                    if nz < 0 || nz >= gdim_i {
-                        continue;
-                    }
-                    let z_off = (nz as usize) * gdim_sq;
-                    for dy in -1..=1 {
-                        let ny = cyi + dy;
-                        if ny < 0 || ny >= gdim_i {
-                            continue;
-                        }
-                        let yz_off = z_off + (ny as usize) * gdim;
-                        for dx in -1..=1 {
-                            let nx = cxi + dx;
-                            if nx < 0 || nx >= gdim_i {
-                                continue;
-                            }
-                            let mut cand_i32 = isl_grid.head[yz_off + (nx as usize)];
-                            while cand_i32 >= 0 {
-                                let cand = cand_i32 as usize;
-                                if !visited[cand] && u.field_idx[cand] as usize == z_idx {
-                                    let dot = (ax * u.sx[cand] + ay * u.sy[cand] + az * u.sz[cand])
-                                        .clamp(-1.0, 1.0);
-                                    let theta = dot.acos();
-                                    let thresh_rad =
-                                        island_threshold_rad(u.r[curr], u.r[cand], u.globe_radius);
-                                    if theta <= thresh_rad {
-                                        visited[cand] = true;
-                                        q.push(cand);
-                                    }
-                                }
-                                cand_i32 = isl_grid.next[cand];
-                            }
-                        }
-                    }
-                }
-            }
-            components.push(comp);
-        }
+        let mut components =
+            collect_field_components(u, &isl_grid, z_idx, &f_nodes, &mut visited);
 
         components.sort_by(|a, b| b.len().cmp(&a.len()));
 
@@ -364,12 +302,8 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
             let stride_b = (island_members[b].len() / 200).max(1);
 
             for &na in island_members[a].iter().step_by(stride_a) {
-                let ax = u.sx[na];
-                let ay = u.sy[na];
-                let az = u.sz[na];
                 for &nb in island_members[b].iter().step_by(stride_b) {
-                    let dot = (ax * u.sx[nb] + ay * u.sy[nb] + az * u.sz[nb]).clamp(-1.0, 1.0);
-                    let ang = dot.acos();
+                    let ang = geodesic_rad(u, na, nb);
                     if ang < min_angle_rad {
                         min_angle_rad = ang;
                         closest_pair = Some((na, nb));
@@ -384,23 +318,15 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
             };
             if min_deg <= 22.0 || bridge_count > 0 {
                 let sample_pair = best_bridge_pair
-                    .map(|(na, nb, _)| {
+                    .map(|(na, nb, _)| (na, nb))
+                    .or(closest_pair)
+                    .map(|(na, nb)| {
                         (
                             na,
                             scen.nodes[na].title.clone(),
                             nb,
                             scen.nodes[nb].title.clone(),
                         )
-                    })
-                    .or_else(|| {
-                        closest_pair.map(|(na, nb)| {
-                            (
-                                na,
-                                scen.nodes[na].title.clone(),
-                                nb,
-                                scen.nodes[nb].title.clone(),
-                            )
-                        })
                     });
                 neighbors.push(IslandBorderNeighbor {
                     foreign_field: dossiers[b].field_name.clone(),

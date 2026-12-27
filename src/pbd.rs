@@ -330,6 +330,78 @@ pub fn resolve_collisions_3d_timed(
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
+fn try_resolve_ordered_pair(
+    i: usize,
+    pa: &mut [f32; 4],
+    q: usize,
+    ordered_nodes: &[u32],
+    ordered_pos_r: &mut [[f32; 4]],
+    sx: &mut [f32],
+    sy: &mut [f32],
+    sz: &mut [f32],
+    svx: &mut [f32],
+    svy: &mut [f32],
+    svz: &mut [f32],
+    inv_mass: &[f32],
+    field_idx: &[u16],
+    same_hardness: f32,
+    cross_hardness: f32,
+    dragged_idx: i32,
+) -> bool {
+    let pb = ordered_pos_r[q];
+    let max_chord = pa[3] + pb[3];
+    let dx = pb[0] - pa[0];
+    if dx.abs() >= max_chord {
+        return false;
+    }
+    let dy = pb[1] - pa[1];
+    if dy.abs() >= max_chord {
+        return false;
+    }
+    let dz = pb[2] - pa[2];
+    if dz.abs() >= max_chord {
+        return false;
+    }
+    let chord_sq = dx * dx + dy * dy + dz * dz;
+    if chord_sq >= max_chord * max_chord {
+        return false;
+    }
+    let min_chord = chord_from_arc(max_chord);
+    if chord_sq < min_chord * min_chord {
+        let j = ordered_nodes[q] as usize;
+        apply_collision_impulse_3d(
+            i,
+            j,
+            dx,
+            dy,
+            dz,
+            chord_sq,
+            min_chord,
+            sx,
+            sy,
+            sz,
+            svx,
+            svy,
+            svz,
+            inv_mass,
+            field_idx,
+            same_hardness,
+            cross_hardness,
+            dragged_idx,
+        );
+        pa[0] = sx[i];
+        pa[1] = sy[i];
+        pa[2] = sz[i];
+        ordered_pos_r[q][0] = sx[j];
+        ordered_pos_r[q][1] = sy[j];
+        ordered_pos_r[q][2] = sz[j];
+        return true;
+    }
+    false
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn resolve_cell_pair(
     start_a: usize,
     end_a: usize,
@@ -359,56 +431,13 @@ fn resolve_cell_pair(
     for p in start_a..end_a {
         let i = ordered_nodes[p] as usize;
         let mut pa = ordered_pos_r[p];
-        let ar = pa[3];
         let mut moved_p = false;
         for q in start_b..end_b {
-            let pb = ordered_pos_r[q];
-            let max_chord = ar + pb[3];
-            let dx = pb[0] - pa[0];
-            if dx.abs() >= max_chord {
-                continue;
-            }
-            let dy = pb[1] - pa[1];
-            if dy.abs() >= max_chord {
-                continue;
-            }
-            let dz = pb[2] - pa[2];
-            if dz.abs() >= max_chord {
-                continue;
-            }
-            let chord_sq = dx * dx + dy * dy + dz * dz;
-            if chord_sq >= max_chord * max_chord {
-                continue;
-            }
-            let min_chord = chord_from_arc(max_chord);
-            if chord_sq < min_chord * min_chord {
-                let j = ordered_nodes[q] as usize;
-                apply_collision_impulse_3d(
-                    i,
-                    j,
-                    dx,
-                    dy,
-                    dz,
-                    chord_sq,
-                    min_chord,
-                    sx,
-                    sy,
-                    sz,
-                    svx,
-                    svy,
-                    svz,
-                    inv_mass,
-                    field_idx,
-                    same_hardness,
-                    cross_hardness,
-                    dragged_idx,
-                );
-                pa[0] = sx[i];
-                pa[1] = sy[i];
-                pa[2] = sz[i];
-                ordered_pos_r[q][0] = sx[j];
-                ordered_pos_r[q][1] = sy[j];
-                ordered_pos_r[q][2] = sz[j];
+            if try_resolve_ordered_pair(
+                i, &mut pa, q, ordered_nodes, ordered_pos_r,
+                sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
+                same_hardness, cross_hardness, dragged_idx,
+            ) {
                 moved_p = true;
                 collided = true;
             }
@@ -501,36 +530,21 @@ fn resolve_collisions_3d_impl(
 
             // Build sparse active-cell CSR over normal nodes (O(N), touches only occupied cells)
             active_cells.clear();
-            if has_hubs {
-                for i in 0..n {
-                    if r[i] > normal_limit {
-                        node_cell[i] = u32::MAX;
-                        continue;
-                    }
-                    let cx = (((sx[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-                    let cy = (((sy[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-                    let cz = (((sz[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-                    let c = cz * dim_sq + cy * dim + cx;
-                    node_cell[i] = c as u32;
-                    let cnt = cell_span[c][1];
-                    if cnt == 0 {
-                        active_cells.push(c as u32);
-                    }
-                    cell_span[c][1] = cnt + 1;
+            for i in 0..n {
+                if has_hubs && r[i] > normal_limit {
+                    node_cell[i] = u32::MAX;
+                    continue;
                 }
-            } else {
-                for i in 0..n {
-                    let cx = (((sx[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-                    let cy = (((sy[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-                    let cz = (((sz[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
-                    let c = cz * dim_sq + cy * dim + cx;
-                    node_cell[i] = c as u32;
-                    let cnt = cell_span[c][1];
-                    if cnt == 0 {
-                        active_cells.push(c as u32);
-                    }
-                    cell_span[c][1] = cnt + 1;
+                let cx = (((sx[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
+                let cy = (((sy[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
+                let cz = (((sz[i] - min_coord) * inv_cell_size) as i32).clamp(0, dim_i - 1) as usize;
+                let c = cz * dim_sq + cy * dim + cx;
+                node_cell[i] = c as u32;
+                let cnt = cell_span[c][1];
+                if cnt == 0 {
+                    active_cells.push(c as u32);
                 }
+                cell_span[c][1] = cnt + 1;
             }
 
             let mut offset = 0u32;
@@ -547,26 +561,16 @@ fn resolve_collisions_3d_impl(
                 ordered_pos_r.resize(normal_count, [0.0; 4]);
             }
 
-            if has_hubs {
-                for i in 0..n {
-                    let c_u32 = node_cell[i];
-                    if c_u32 == u32::MAX {
-                        continue;
-                    }
-                    let c = c_u32 as usize;
-                    let pos = cell_span[c][1] as usize;
-                    ordered_nodes[pos] = i as u32;
-                    ordered_pos_r[pos] = [sx[i], sy[i], sz[i], (r[i] + half_margin) * inv_globe];
-                    cell_span[c][1] = (pos + 1) as u32;
+            for i in 0..n {
+                let c_u32 = node_cell[i];
+                if has_hubs && c_u32 == u32::MAX {
+                    continue;
                 }
-            } else {
-                for i in 0..n {
-                    let c = node_cell[i] as usize;
-                    let pos = cell_span[c][1] as usize;
-                    ordered_nodes[pos] = i as u32;
-                    ordered_pos_r[pos] = [sx[i], sy[i], sz[i], (r[i] + half_margin) * inv_globe];
-                    cell_span[c][1] = (pos + 1) as u32;
-                }
+                let c = c_u32 as usize;
+                let pos = cell_span[c][1] as usize;
+                ordered_nodes[pos] = i as u32;
+                ordered_pos_r[pos] = [sx[i], sy[i], sz[i], (r[i] + half_margin) * inv_globe];
+                cell_span[c][1] = (pos + 1) as u32;
             }
 
             #[cfg(not(target_arch = "wasm32"))]
@@ -588,56 +592,13 @@ fn resolve_collisions_3d_impl(
                 for p in start_a..end_a {
                     let i = ordered_nodes[p] as usize;
                     let mut pa = ordered_pos_r[p];
-                    let ar = pa[3];
                     let mut moved_p = false;
                     for q in (p + 1)..end_a {
-                        let pb = ordered_pos_r[q];
-                        let max_chord = ar + pb[3];
-                        let dx = pb[0] - pa[0];
-                        if dx.abs() >= max_chord {
-                            continue;
-                        }
-                        let dy = pb[1] - pa[1];
-                        if dy.abs() >= max_chord {
-                            continue;
-                        }
-                        let dz = pb[2] - pa[2];
-                        if dz.abs() >= max_chord {
-                            continue;
-                        }
-                        let chord_sq = dx * dx + dy * dy + dz * dz;
-                        if chord_sq >= max_chord * max_chord {
-                            continue;
-                        }
-                        let min_chord = chord_from_arc(max_chord);
-                        if chord_sq < min_chord * min_chord {
-                            let j = ordered_nodes[q] as usize;
-                            apply_collision_impulse_3d(
-                                i,
-                                j,
-                                dx,
-                                dy,
-                                dz,
-                                chord_sq,
-                                min_chord,
-                                sx,
-                                sy,
-                                sz,
-                                svx,
-                                svy,
-                                svz,
-                                inv_mass,
-                                field_idx,
-                                same_hardness,
-                                cross_hardness,
-                                dragged_idx,
-                            );
-                            pa[0] = sx[i];
-                            pa[1] = sy[i];
-                            pa[2] = sz[i];
-                            ordered_pos_r[q][0] = sx[j];
-                            ordered_pos_r[q][1] = sy[j];
-                            ordered_pos_r[q][2] = sz[j];
+                        if try_resolve_ordered_pair(
+                            i, &mut pa, q, ordered_nodes, ordered_pos_r,
+                            sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
+                            same_hardness, cross_hardness, dragged_idx,
+                        ) {
                             moved_p = true;
                             any_collision = true;
                         }
@@ -723,10 +684,7 @@ fn resolve_collisions_3d_impl(
                     let z_start = cz.saturating_sub(rad);
                     let z_end = (cz + rad).min(dim - 1);
 
-                    let mut hx = sx[h];
-                    let mut hy = sy[h];
-                    let mut hz = sz[h];
-                    let hr = (r[h] + half_margin) * inv_globe;
+                    let mut hp = [sx[h], sy[h], sz[h], (r[h] + half_margin) * inv_globe];
 
                     let box_cells = (x_end - x_start + 1) * (y_end - y_start + 1) * (z_end - z_start + 1);
                     if box_cells < normal_count {
@@ -736,113 +694,23 @@ fn resolve_collisions_3d_impl(
                                 let yz_off = z_off + ny * dim;
                                 for nx in x_start..=x_end {
                                     let [sb, eb] = cell_span[yz_off + nx];
-                                    if sb < eb {
-                                        for q in (sb as usize)..(eb as usize) {
-                                            let pb = ordered_pos_r[q];
-                                            let max_chord = hr + pb[3];
-                                            let dx = pb[0] - hx;
-                                            if dx.abs() >= max_chord {
-                                                continue;
-                                            }
-                                            let dy = pb[1] - hy;
-                                            if dy.abs() >= max_chord {
-                                                continue;
-                                            }
-                                            let dz = pb[2] - hz;
-                                            if dz.abs() >= max_chord {
-                                                continue;
-                                            }
-                                            let chord_sq = dx * dx + dy * dy + dz * dz;
-                                            if chord_sq >= max_chord * max_chord {
-                                                continue;
-                                            }
-                                            let min_chord = chord_from_arc(max_chord);
-                                            if chord_sq < min_chord * min_chord {
-                                                let j = ordered_nodes[q] as usize;
-                                                apply_collision_impulse_3d(
-                                                    h,
-                                                    j,
-                                                    dx,
-                                                    dy,
-                                                    dz,
-                                                    chord_sq,
-                                                    min_chord,
-                                                    sx,
-                                                    sy,
-                                                    sz,
-                                                    svx,
-                                                    svy,
-                                                    svz,
-                                                    inv_mass,
-                                                    field_idx,
-                                                    same_hardness,
-                                                    cross_hardness,
-                                                    dragged_idx,
-                                                );
-                                                hx = sx[h];
-                                                hy = sy[h];
-                                                hz = sz[h];
-                                                ordered_pos_r[q][0] = sx[j];
-                                                ordered_pos_r[q][1] = sy[j];
-                                                ordered_pos_r[q][2] = sz[j];
-                                                any_collision = true;
-                                            }
-                                        }
+                                    for q in (sb as usize)..(eb as usize) {
+                                        any_collision |= try_resolve_ordered_pair(
+                                            h, &mut hp, q, ordered_nodes, ordered_pos_r,
+                                            sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
+                                            same_hardness, cross_hardness, dragged_idx,
+                                        );
                                     }
                                 }
                             }
                         }
                     } else {
                         for q in 0..normal_count {
-                            let pb = ordered_pos_r[q];
-                            let max_chord = hr + pb[3];
-                            let dx = pb[0] - hx;
-                            if dx.abs() >= max_chord {
-                                continue;
-                            }
-                            let dy = pb[1] - hy;
-                            if dy.abs() >= max_chord {
-                                continue;
-                            }
-                            let dz = pb[2] - hz;
-                            if dz.abs() >= max_chord {
-                                continue;
-                            }
-                            let chord_sq = dx * dx + dy * dy + dz * dz;
-                            if chord_sq >= max_chord * max_chord {
-                                continue;
-                            }
-                            let min_chord = chord_from_arc(max_chord);
-                            if chord_sq < min_chord * min_chord {
-                                let j = ordered_nodes[q] as usize;
-                                apply_collision_impulse_3d(
-                                    h,
-                                    j,
-                                    dx,
-                                    dy,
-                                    dz,
-                                    chord_sq,
-                                    min_chord,
-                                    sx,
-                                    sy,
-                                    sz,
-                                    svx,
-                                    svy,
-                                    svz,
-                                    inv_mass,
-                                    field_idx,
-                                    same_hardness,
-                                    cross_hardness,
-                                    dragged_idx,
-                                );
-                                hx = sx[h];
-                                hy = sy[h];
-                                hz = sz[h];
-                                ordered_pos_r[q][0] = sx[j];
-                                ordered_pos_r[q][1] = sy[j];
-                                ordered_pos_r[q][2] = sz[j];
-                                any_collision = true;
-                            }
+                            any_collision |= try_resolve_ordered_pair(
+                                h, &mut hp, q, ordered_nodes, ordered_pos_r,
+                                sx, sy, sz, svx, svy, svz, inv_mass, field_idx,
+                                same_hardness, cross_hardness, dragged_idx,
+                            );
                         }
                     }
                 }

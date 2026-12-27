@@ -4,9 +4,11 @@
 
 ## Context Hygiene (DO NOT READ / GREP)
 - `public/global_data.json` (~9 MB), `public/live_data.json` (~1 MB) & `public/global_50k.json` (~50.8 MB, gitignored/local-only): huge paper datasets; inspect schema via `src/diagnostics/data.rs` instead.
-- `public/generated/*.json`: saved 3D coordinate snapshots.
+- `data/global_dataset_50k.json` (~77 MB, gitignored/local-only): offline dataset cache.
+- `public/generated/*.json`, `public/generated/*.bin`: saved 3D coordinate snapshots and binary standalone packs (e.g. `pack_45695_809186.bin`).
 - `public/pkg/`: **generated** `wasm-bindgen` output — never edit manually.
-- `target/`, `assets/`, `Cargo.lock`: build artifacts & binary assets.
+- `benchmarks/history.jsonl`: append-only benchmark log.
+- `target/`, `assets/`, `Cargo.lock`, `__pycache__/`: build artifacts, caches & binary assets.
 
 ## Architecture Map
 
@@ -17,7 +19,7 @@
 - `src/pbd.rs` — O(N) adaptive 3D voxel XPBD circle packing with hub-splitting & two-phase ghost annealing (`resolve_collisions_3d` / `resolve_collisions_3d_timed`).
 - `src/spatial_grid.rs` — Allocation-free flat linked-list `SpatialGrid3D` + field-density accumulator.
 - `src/main.rs` — `sci_globe-cli` thin entry point orchestrating `src/cli/`.
-- `src/cli/` — modular CLI helpers (`args.rs` flag parsing, `targets.rs` `targets.json` evaluation, `report.rs` formatting/JSON dump/`--save-map`).
+- `src/cli/` — modular CLI helpers (`args.rs` flag parsing, `targets.rs` `targets.json` evaluation, `report.rs` formatting/JSON dump/`--save-map`/`--save-pack`).
 - `src/diagnostics/` *(native-only, excluded from `.wasm`)*:
   - `mod.rs` — public re-exports & convergence/SO(3) tests.
   - `data.rs` — dataset JSON structs, deterministic sampling, preset loading (`public/presets.json`).
@@ -26,8 +28,9 @@
   - `islands.rs` — 3D spatial island detection, purity, TF-IDF keywords.
 
 ### Frontend (`public/js/`)
-- `params.js` — **Single source of truth** for `PARAM_KEYS`, `DEFAULT_PARAMS`, and `escapeHtml`.
-- `wasm_loader.js` — `SimBridge`: manages Web Worker (or main-thread WASM fallback), ping-pong `Float32Array` transfers, dataset subsetting, snapshot parsing.
+- `params.js` — **Single source of truth** for `MAX_BROWSER_PAPERS` (10000), `PARAM_KEYS`, `DEFAULT_PARAMS`, `recommendedGlobeRadius`, and `escapeHtml`.
+- `snapshot_io.js` — `mulberry32` PRNG, `parseSnapshotPayload` (JSON snapshots), and `parseBinaryPositions` (SGLB v1 binary packs).
+- `wasm_loader.js` — `SimBridge`: manages Web Worker (or main-thread WASM fallback), ping-pong `Float32Array` transfers, dataset subsetting, and `loadStandalonePack`.
 - `sim_worker.js` — Dedicated Web Worker hosting `WasmUniverse`.
 - `renderer.js` — `AtlasRenderer`: O(N) counting-sort depth rendering on 2D Canvas + `projectSphere`/`unprojectScreenToSphere`.
 - `ui.js` — App boot, `state`, `mainLoop`, camera/mouse/touch events, node picking/inspector, discipline legend.
@@ -36,11 +39,12 @@
 
 ### Tooling & Tests
 - `targets.json` — Default quality thresholds used by `sci_globe-cli --check` (purity, geodesic distance, trapping, islands, bridges, overlap, step time).
+- `benchmarks/` — Performance regression baseline (`baseline.json`), append-only run log (`history.jsonl`), and usage guide (`benchmarks/README.md`).
 - `serve.py` — Local dev server bound to `127.0.0.1:3000` by default (override with `HOST`) with `/api/presets` and `/api/generated_maps`.
 - `.github/workflows/ci.yml` — Runs `cargo test --release` and all Node JS/WASM test suites on push/PR to `main`.
-- `scripts/check.mjs` — Single-command test runner (Rust + all JS tests; pass `--wasm` to rebuild WASM first).
+- `scripts/check.mjs` — Single-command test runner (Rust + all JS tests + param parity + WASM staleness check; pass `--wasm` to rebuild WASM first, `--full` to also run `cargo clippy` and `bench.mjs --fail-on-regression 15`).
 - `scripts/prepare_*.py`, `scripts/build_*.py` — Offline OpenAlex dataset preparation scripts.
-- `tests/renderer_test.mjs`, `tests/worker_bridge_test.mjs`, `tests/wasm_e2e_test.mjs`, `tests/bench.mjs` — Node built-in test runner suites & benchmark.
+- `tests/param_parity_test.mjs`, `tests/renderer_test.mjs`, `tests/worker_bridge_test.mjs`, `tests/wasm_e2e_test.mjs`, `tests/bench.mjs` — Node built-in test runner suites & benchmark.
 
 ## Commands
 
@@ -64,7 +68,8 @@ python serve.py
 ```
 
 ## Invariants & Gotchas
-1. **Physics parity**: Never duplicate physics loops in `diagnostics/` — always call `physics_3d::step_3d_timed`.
-2. **Adding a simulation parameter**: Update `SimParams` (`src/engine.rs`), `WasmUniverse::set_param` (`src/lib.rs`), `PARAM_KEYS` & `DEFAULT_PARAMS` (`public/js/params.js`), `SLIDER_PAIRS` (`public/js/ui_sidebar.js`), and `SavedPresetSnapshot` (`src/diagnostics/data.rs`).
-3. **WASM rebuild**: Whenever you change `src/*.rs` (excluding `diagnostics/` and `main.rs`), run `node scripts/check.mjs --wasm` so `public/pkg/` and `tests/wasm_e2e_test.mjs` stay in sync.
+1. **Physics parity**: Never duplicate physics loops in `diagnostics/` — always call `physics_3d::step_3d_timed`. Note that `physics_3d.rs` and `pbd.rs` reuse `thread_local!` scratch buffers (`INV_MASS_DEG_SCRATCH`, `PbdScratch`).
+2. **Adding a simulation parameter**: Update `SimParams` (`src/engine.rs`), `WasmUniverse::set_param` (`src/lib.rs`), `PARAM_KEYS` & `DEFAULT_PARAMS` (`public/js/params.js`), `SLIDER_PAIRS` & `SNAPSHOT_KEYS` (`public/js/ui_sidebar.js`), `SavedPresetSnapshot` (`src/diagnostics/data.rs`), and `src/cli/args.rs` / `SerializableSimParams` (`src/cli/report.rs`). Enforced for JS/Rust/WASM key parity by `tests/param_parity_test.mjs`.
+3. **WASM rebuild**: Whenever you change `src/*.rs` (excluding `diagnostics/`, `cli/`, and `main.rs`), run `node scripts/check.mjs --wasm` so `public/pkg/` and `tests/wasm_e2e_test.mjs` stay in sync. `scripts/check.mjs` warns if `public/pkg/sci_globe_bg.wasm` looks older than `src/*.rs`.
 4. **No bundler**: `public/js/*.js` uses native ES modules directly in the browser — keep relative `./` imports with `.js` extensions.
+5. **Known default difference**: `SimParams::default()` in `src/engine.rs` uses `ghost_annealing: 0.35`, while `DEFAULT_PARAMS` in `public/js/params.js` and `public/index.html` use `0.1`.

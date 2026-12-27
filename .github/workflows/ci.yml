@@ -27,5 +27,5 @@ jobs:
       - name: Run Rust unit & convergence tests
         run: cargo test --release
 
-      - name: Run JS unit & WASM E2E tests
-        run: node --test tests/renderer_test.mjs tests/worker_bridge_test.mjs tests/wasm_e2e_test.mjs
+      - name: Run JS unit, parity & WASM E2E tests
+        run: node --test tests/param_parity_test.mjs tests/renderer_test.mjs tests/worker_bridge_test.mjs tests/wasm_e2e_test.mjs

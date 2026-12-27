@@ -2,116 +2,18 @@
 
 import init, { WasmUniverse } from '../pkg/sci_globe.js';
 import { PARAM_KEYS, MAX_BROWSER_PAPERS } from './params.js';
+import { mulberry32, parseSnapshotPayload, parseBinaryPositions } from './snapshot_io.js';
 
-// Deterministic Mulberry32 PRNG for dataset sampling
-export function mulberry32(a) {
-  return function () {
-    let t = (a += 0x6D2B79F5);
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+export { mulberry32, parseSnapshotPayload, parseBinaryPositions };
 
-function extractXYZ(val) {
-  if (Array.isArray(val) && val.length >= 3) {
-    const x = Number(val[0]);
-    const y = Number(val[1]);
-    const z = Number(val[2]);
-    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-      return [x, y, z];
-    }
-  } else if (val && typeof val === 'object') {
-    const x = Number(val.sx ?? val.x);
-    const y = Number(val.sy ?? val.y);
-    const z = Number(val.sz ?? val.z);
-    if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
-      return [x, y, z];
+function filterParams(params) {
+  const filtered = {};
+  if (params) {
+    for (const k of PARAM_KEYS) {
+      if (params[k] !== undefined) filtered[k] = params[k];
     }
   }
-  return null;
-}
-
-/**
- * Parses snapshot JSON in any supported shape:
- * - { positions: { id: [x,y,z] | {x,y,z} | {sx,sy,sz} }, dataset?, globeRadius?, params?, name? }
- * - { nodes: [{ id, sx/x, sy/y, sz/z }, ...], ... }
- * - Flat object { "W123": [x, y, z], "W456": { x, y, z }, ... }
- */
-export function parseSnapshotPayload(raw) {
-  const positionsMap = new Map();
-  const meta = {
-    dataset: undefined,
-    globeRadius: undefined,
-    onlyConnected: undefined,
-    params: undefined,
-    name: undefined,
-  };
-
-  if (!raw || typeof raw !== 'object') {
-    return { positionsMap, meta };
-  }
-
-  if (typeof raw.dataset === 'string') meta.dataset = raw.dataset;
-  if (typeof raw.globeRadius === 'number') meta.globeRadius = raw.globeRadius;
-  if (typeof raw.onlyConnected === 'boolean') meta.onlyConnected = raw.onlyConnected;
-  if (raw.params && typeof raw.params === 'object') meta.params = raw.params;
-  if (typeof raw.name === 'string') meta.name = raw.name;
-
-  if (raw.positions && typeof raw.positions === 'object' && !Array.isArray(raw.positions)) {
-    for (const [id, val] of Object.entries(raw.positions)) {
-      const xyz = extractXYZ(val);
-      if (xyz) positionsMap.set(String(id), xyz);
-    }
-  } else if (Array.isArray(raw.nodes)) {
-    for (const item of raw.nodes) {
-      if (!item || item.id === undefined) continue;
-      const xyz = extractXYZ(item);
-      if (xyz) positionsMap.set(String(item.id), xyz);
-    }
-  } else if (!Array.isArray(raw)) {
-    for (const [id, val] of Object.entries(raw)) {
-      const xyz = extractXYZ(val);
-      if (xyz) positionsMap.set(String(id), xyz);
-    }
-  }
-
-  return { positionsMap, meta };
-}
-
-/**
- * Decodes an SGLB v1 little-endian SoA binary positions buffer:
- * [0..4] "SGLB", [4..8] version=1, [8..12] count, [12..16] flags,
- * followed by sx[count], sy[count], sz[count] Float32 arrays.
- */
-export function parseBinaryPositions(arrayBuffer) {
-  if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 16) {
-    throw new Error('Invalid binary positions buffer (too short).');
-  }
-  const view = new DataView(arrayBuffer);
-  const magic =
-    String.fromCharCode(view.getUint8(0)) +
-    String.fromCharCode(view.getUint8(1)) +
-    String.fromCharCode(view.getUint8(2)) +
-    String.fromCharCode(view.getUint8(3));
-  if (magic !== 'SGLB') {
-    throw new Error(`Invalid binary positions magic: "${magic}"`);
-  }
-  const version = view.getUint32(4, true);
-  if (version !== 1) {
-    throw new Error(`Unsupported binary positions version: ${version}`);
-  }
-  const count = view.getUint32(8, true);
-  const expectedBytes = 16 + count * 12;
-  if (arrayBuffer.byteLength !== expectedBytes) {
-    throw new Error(
-      `Binary positions size mismatch: expected ${expectedBytes} bytes, got ${arrayBuffer.byteLength}`
-    );
-  }
-  const sx = new Float32Array(arrayBuffer, 16, count);
-  const sy = new Float32Array(arrayBuffer, 16 + count * 4, count);
-  const sz = new Float32Array(arrayBuffer, 16 + count * 8, count);
-  return { count, sx, sy, sz };
+  return filtered;
 }
 
 function emptyViews() {
@@ -387,14 +289,8 @@ export class SimBridge {
     this.nodeMap.clear();
     this.edges = [];
 
-    const initSx = new Float32Array(n);
-    const initSy = new Float32Array(n);
-    const initSz = new Float32Array(n);
-    const anchorSx = new Float32Array(n);
-    const anchorSy = new Float32Array(n);
-    const anchorSz = new Float32Array(n);
-    const citations = new Float32Array(n);
-    const fieldIdx = new Uint16Array(n);
+    const arrays = this._allocGraphArrays(n);
+    const { initSx, initSy, initSz, anchorSx, anchorSy, anchorSz, citations, fieldIdx } = arrays;
 
     this.nodes = new Array(n);
     for (let i = 0; i < n; i++) {
@@ -436,78 +332,62 @@ export class SimBridge {
       this.nodeMap.set(nodeObj.id, nodeObj);
     }
 
-    const edgeU = new Uint32Array(0);
-    const edgeV = new Uint32Array(0);
-    const edgeW = new Float32Array(0);
-
-    if (this.useWorker && this.worker) {
-      this.views = emptyViews();
-      this._recycledBuffers = null;
-      this.stepInFlight = false;
-      this.hasStepResult = false;
-      this.lastTemp = 0.0;
-
-      const filteredParams = {};
-      if (params) {
-        for (const k of PARAM_KEYS) {
-          if (params[k] !== undefined) filteredParams[k] = params[k];
-        }
-      }
-
-      const transfers = [
-        initSx.buffer,
-        initSy.buffer,
-        initSz.buffer,
-        anchorSx.buffer,
-        anchorSy.buffer,
-        anchorSz.buffer,
-        citations.buffer,
-        fieldIdx.buffer,
-        edgeU.buffer,
-        edgeV.buffer,
-        edgeW.buffer,
-      ];
-
-      this.worker.postMessage(
-        {
-          type: 'load_graph',
-          params: filteredParams,
-          initSx,
-          initSy,
-          initSz,
-          anchorSx,
-          anchorSy,
-          anchorSz,
-          citations,
-          fieldIdx,
-          edgeU,
-          edgeV,
-          edgeW,
-        },
-        transfers
-      );
-    } else {
-      this.syncAllParams(params);
-      this.universe.load_graph(
-        initSx,
-        initSy,
-        initSz,
-        anchorSx,
-        anchorSy,
-        anchorSz,
-        citations,
-        fieldIdx,
-        edgeU,
-        edgeV,
-        edgeW
-      );
-    }
+    this._dispatchGraphLoad(
+      params,
+      { ...arrays, edgeU: new Uint32Array(0), edgeV: new Uint32Array(0), edgeW: new Float32Array(0) },
+      0.0
+    );
 
     this.freeze();
     return {
       loadedCount: n,
       requestedCount: count,
     };
+  }
+
+  _allocGraphArrays(n) {
+    return {
+      initSx: new Float32Array(n),
+      initSy: new Float32Array(n),
+      initSz: new Float32Array(n),
+      anchorSx: new Float32Array(n),
+      anchorSy: new Float32Array(n),
+      anchorSz: new Float32Array(n),
+      citations: new Float32Array(n),
+      fieldIdx: new Uint16Array(n),
+    };
+  }
+
+  _dispatchGraphLoad(params, arrays, initialTemp) {
+    if (this.useWorker && this.worker) {
+      this.views = emptyViews();
+      this._recycledBuffers = null;
+      this.stepInFlight = false;
+      this.hasStepResult = false;
+      this.lastTemp = initialTemp;
+
+      const transfers = Object.values(arrays).map((arr) => arr.buffer);
+      this.worker.postMessage(
+        { type: 'load_graph', params: filterParams(params), ...arrays },
+        transfers
+      );
+      return;
+    }
+
+    this.syncAllParams(params);
+    this.universe.load_graph(
+      arrays.initSx,
+      arrays.initSy,
+      arrays.initSz,
+      arrays.anchorSx,
+      arrays.anchorSy,
+      arrays.anchorSz,
+      arrays.citations,
+      arrays.fieldIdx,
+      arrays.edgeU,
+      arrays.edgeV,
+      arrays.edgeW
+    );
   }
 
   _uploadActiveListToWasm(activeList, params, positionLookup = null, rng = null) {
@@ -517,14 +397,8 @@ export class SimBridge {
     this.zones.forEach((z, idx) => fieldMap.set(z.id, idx));
 
     const n = activeList.length;
-    const initSx = new Float32Array(n);
-    const initSy = new Float32Array(n);
-    const initSz = new Float32Array(n);
-    const anchorSx = new Float32Array(n);
-    const anchorSy = new Float32Array(n);
-    const anchorSz = new Float32Array(n);
-    const citations = new Float32Array(n);
-    const fieldIdx = new Uint16Array(n);
+    const arrays = this._allocGraphArrays(n);
+    const { initSx, initSy, initSz, anchorSx, anchorSy, anchorSz, citations, fieldIdx } = arrays;
 
     this.nodes = activeList.map((raw, idx) => {
       const fid = raw.field_id || raw.subfield_id;
@@ -587,69 +461,7 @@ export class SimBridge {
       edgeW[i] = validEdges[i].weight;
     }
 
-    if (this.useWorker && this.worker) {
-      this.views = emptyViews();
-      this._recycledBuffers = null;
-      this.stepInFlight = false;
-      this.hasStepResult = false;
-      this.lastTemp = 1.0;
-
-      const filteredParams = {};
-      if (params) {
-        for (const k of PARAM_KEYS) {
-          if (params[k] !== undefined) filteredParams[k] = params[k];
-        }
-      }
-
-      const transfers = [
-        initSx.buffer,
-        initSy.buffer,
-        initSz.buffer,
-        anchorSx.buffer,
-        anchorSy.buffer,
-        anchorSz.buffer,
-        citations.buffer,
-        fieldIdx.buffer,
-        edgeU.buffer,
-        edgeV.buffer,
-        edgeW.buffer,
-      ];
-
-      this.worker.postMessage(
-        {
-          type: 'load_graph',
-          params: filteredParams,
-          initSx,
-          initSy,
-          initSz,
-          anchorSx,
-          anchorSy,
-          anchorSz,
-          citations,
-          fieldIdx,
-          edgeU,
-          edgeV,
-          edgeW,
-        },
-        transfers
-      );
-      return;
-    }
-
-    this.syncAllParams(params);
-    this.universe.load_graph(
-      initSx,
-      initSy,
-      initSz,
-      anchorSx,
-      anchorSy,
-      anchorSz,
-      citations,
-      fieldIdx,
-      edgeU,
-      edgeV,
-      edgeW
-    );
+    this._dispatchGraphLoad(params, { ...arrays, edgeU, edgeV, edgeW }, 1.0);
   }
 
   exportPositionsObject() {
@@ -676,11 +488,7 @@ export class SimBridge {
   syncAllParams(params) {
     if (!params) return;
     if (this.useWorker && this.worker) {
-      const filtered = {};
-      for (const k of PARAM_KEYS) {
-        if (params[k] !== undefined) filtered[k] = params[k];
-      }
-      this.worker.postMessage({ type: 'sync_all_params', params: filtered });
+      this.worker.postMessage({ type: 'sync_all_params', params: filterParams(params) });
       return;
     }
     if (!this.universe) return;

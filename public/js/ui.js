@@ -109,7 +109,7 @@ async function loadDataset() {
   state.activeFieldId = null;
   state.globeRadiusManual = false;
   try {
-    await bridge.loadDatasetFile('global');
+    await bridge.loadDatasetFile();
   } catch (err) {
     console.error(err);
     dom.statusText.innerText = `Dataset load error: ${err.message}`;
@@ -284,6 +284,7 @@ function selectNode(n) {
   });
 
   dom.inspector.style.display = 'flex';
+  return { latDeg, lonDeg };
 }
 
 function flyToLatLon(latDeg, lonDeg) {
@@ -293,13 +294,16 @@ function flyToLatLon(latDeg, lonDeg) {
 
 function flyToNode(n) {
   if (!n) return;
-  selectNode(n);
-  const views = bridge.getViews();
-  const sx = views.sx[n.idx];
-  const sy = Math.max(-1, Math.min(1, views.sy[n.idx]));
-  const sz = views.sz[n.idx];
-  state.globeRotation.targetX = -Math.asin(sy);
-  state.globeRotation.targetY = Math.atan2(sx, sz);
+  const { latDeg, lonDeg } = selectNode(n);
+  flyToLatLon(latDeg, lonDeg);
+}
+
+function panBy(dx, dy) {
+  state.globeRotation.y += dx * 0.006;
+  state.globeRotation.x = Math.max(
+    -Math.PI / 2.1,
+    Math.min(Math.PI / 2.1, state.globeRotation.x + dy * 0.006)
+  );
 }
 
 function setupEventListeners() {
@@ -345,11 +349,7 @@ function setupEventListeners() {
     }
 
     if (isPanning) {
-      state.globeRotation.y += dx * 0.006;
-      state.globeRotation.x = Math.max(
-        -Math.PI / 2.1,
-        Math.min(Math.PI / 2.1, state.globeRotation.x + dy * 0.006)
-      );
+      panBy(dx, dy);
       tooltip.style.display = 'none';
       return;
     }
@@ -439,11 +439,7 @@ function setupEventListeners() {
         if (touchStartPos && Math.hypot(t.clientX - touchStartPos.x, t.clientY - touchStartPos.y) > 8) {
           touchMoved = true;
         }
-        state.globeRotation.y += dx * 0.006;
-        state.globeRotation.x = Math.max(
-          -Math.PI / 2.1,
-          Math.min(Math.PI / 2.1, state.globeRotation.x + dy * 0.006)
-        );
+        panBy(dx, dy);
       } else if (e.touches.length === 2) {
         const dist = Math.hypot(
           e.touches[0].clientX - e.touches[1].clientX,
