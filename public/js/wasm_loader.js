@@ -246,7 +246,12 @@ export class SimBridge {
   }
 
   async loadDatasetFile(datasetName) {
-    const file = datasetName === 'math' ? 'live_data.json' : 'global_data.json';
+    const file =
+      datasetName === 'math'
+        ? 'live_data.json'
+        : datasetName === 'global50k'
+          ? 'global_50k.json'
+          : 'global_data.json';
     const resp = await fetch(file);
     if (!resp.ok) {
       throw new Error(`Failed to load dataset ${file}: HTTP ${resp.status}`);

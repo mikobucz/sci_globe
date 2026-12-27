@@ -42,6 +42,12 @@ export const DEFAULT_PARAMS = {
   showZones: true,
 };
 
+export function recommendedGlobeRadius(nodeCount) {
+  const base = DEFAULT_PARAMS.globeRadius;
+  if (!nodeCount || nodeCount <= 10000) return base;
+  return Math.round((base * Math.sqrt(nodeCount / 10000)) / 10) * 10;
+}
+
 export function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')

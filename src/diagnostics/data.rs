@@ -241,6 +241,192 @@ pub fn apply_preset(params: &mut SimParams, preset: &str) -> Option<SavedPresetS
     None
 }
 
+pub fn resolve_dataset_path(dataset: &str) -> &'static str {
+    match dataset {
+        "math" => "public/live_data.json",
+        "global50k" | "50k" => "public/global_50k.json",
+        _ => "public/global_data.json",
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[allow(non_snake_case)]
+pub struct MapSnapshot {
+    #[serde(default)]
+    pub version: Option<u32>,
+    #[serde(default)]
+    pub dataset: Option<String>,
+    #[serde(default)]
+    pub sampleCount: Option<usize>,
+    #[serde(default)]
+    pub onlyConnected: Option<bool>,
+    #[serde(default)]
+    pub globeRadius: Option<f32>,
+    #[serde(default)]
+    pub params: Option<SavedPresetSnapshot>,
+    pub positions: HashMap<String, [f32; 3]>,
+}
+
+pub fn load_scenario_from_snapshot(
+    snapshot_path: &str,
+    dataset_override: Option<&str>,
+) -> Result<(LoadedScenario, MapSnapshot, String), String> {
+    let raw_snap = fs::read_to_string(snapshot_path)
+        .map_err(|e| format!("Failed to read snapshot {}: {}", snapshot_path, e))?;
+    let snap: MapSnapshot = serde_json::from_str(&raw_snap)
+        .map_err(|e| format!("Invalid snapshot JSON in {}: {}", snapshot_path, e))?;
+
+    let ds_name = dataset_override
+        .map(|s| s.to_string())
+        .or_else(|| snap.dataset.clone())
+        .unwrap_or_else(|| "global".to_string());
+    let ds_path = resolve_dataset_path(&ds_name);
+
+    let content = fs::read_to_string(ds_path)
+        .map_err(|e| format!("Failed to read dataset {}: {}", ds_path, e))?;
+    let raw: RawDataset =
+        serde_json::from_str(&content).map_err(|e| format!("Invalid JSON in {}: {}", ds_path, e))?;
+
+    let mut params = SimParams::default();
+    if let Some(ref p) = snap.params {
+        apply_saved_snapshot(&mut params, p);
+    }
+
+    let active_list: Vec<&RawNode> = raw
+        .nodes
+        .iter()
+        .filter(|node| snap.positions.contains_key(&node.id))
+        .collect();
+
+    if active_list.is_empty() {
+        return Err(format!(
+            "No matching node IDs between snapshot {} ({} entries) and dataset {}",
+            snapshot_path,
+            snap.positions.len(),
+            ds_path
+        ));
+    }
+
+    let mut zone_map: HashMap<&str, usize> = HashMap::new();
+    for (idx, z) in raw.zones.iter().enumerate() {
+        zone_map.insert(z.id.as_str(), idx);
+    }
+
+    let n = active_list.len();
+    let mut init_sx = Vec::with_capacity(n);
+    let mut init_sy = Vec::with_capacity(n);
+    let mut init_sz = Vec::with_capacity(n);
+    let mut anchor_sx = Vec::with_capacity(n);
+    let mut anchor_sy = Vec::with_capacity(n);
+    let mut anchor_sz = Vec::with_capacity(n);
+    let mut citations = Vec::with_capacity(n);
+    let mut field_idx = Vec::with_capacity(n);
+    let mut nodes_meta = Vec::with_capacity(n);
+    let mut id_to_idx: HashMap<&str, usize> = HashMap::with_capacity(n);
+
+    for (idx, node) in active_list.iter().enumerate() {
+        let fid = node
+            .field_id
+            .as_deref()
+            .or(node.subfield_id.as_deref())
+            .unwrap_or("0");
+        let z_idx = zone_map.get(fid).copied().unwrap_or(0);
+        let z = raw.zones.get(z_idx);
+
+        let pos = snap.positions.get(&node.id).copied().unwrap_or([0.0, 1.0, 0.0]);
+        let len = (pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2])
+            .sqrt()
+            .max(1e-6);
+        let sx0 = pos[0] / len;
+        let sy0 = pos[1] / len;
+        let sz0 = pos[2] / len;
+
+        init_sx.push(sx0);
+        init_sy.push(sy0);
+        init_sz.push(sz0);
+
+        anchor_sx.push(node.anchor_sx.unwrap_or_else(|| z.map(|zv| zv.sx).unwrap_or(sx0)));
+        anchor_sy.push(node.anchor_sy.unwrap_or_else(|| z.map(|zv| zv.sy).unwrap_or(sy0)));
+        anchor_sz.push(node.anchor_sz.unwrap_or_else(|| z.map(|zv| zv.sz).unwrap_or(sz0)));
+
+        citations.push(node.citations.max(1.0));
+        field_idx.push(z_idx as u16);
+
+        let fname = node
+            .field_name
+            .clone()
+            .or_else(|| node.subfield_name.clone())
+            .or_else(|| z.map(|zv| zv.name.clone()))
+            .unwrap_or_else(|| "Science".to_string());
+
+        id_to_idx.insert(node.id.as_str(), idx);
+        nodes_meta.push(NodeMeta {
+            idx,
+            id: node.id.clone(),
+            title: node.title.clone(),
+            year: node.year.unwrap_or(0),
+            citations: node.citations,
+            field_idx: z_idx as u16,
+            field_name: fname,
+        });
+    }
+
+    let mut edge_u = Vec::new();
+    let mut edge_v = Vec::new();
+    let mut edge_w = Vec::new();
+    let mut adj = vec![Vec::new(); n];
+
+    for e in &raw.edges {
+        if let (Some(&u), Some(&v)) = (
+            id_to_idx.get(e.source.as_str()),
+            id_to_idx.get(e.target.as_str()),
+        ) {
+            if u != v {
+                edge_u.push(u as u32);
+                edge_v.push(v as u32);
+                edge_w.push(e.weight);
+                adj[u].push(v);
+                adj[v].push(u);
+            }
+        }
+    }
+
+    let mut universe = Universe::new();
+    universe.params = params;
+    universe.globe_radius = snap.globeRadius.unwrap_or_else(|| {
+        if n > 10_000 {
+            ((660.0 * ((n as f32) / 10_000.0).sqrt()) / 10.0).round() * 10.0
+        } else {
+            660.0
+        }
+    });
+    universe.load_graph(
+        &init_sx,
+        &init_sy,
+        &init_sz,
+        &anchor_sx,
+        &anchor_sy,
+        &anchor_sz,
+        &citations,
+        &field_idx,
+        &edge_u,
+        &edge_v,
+        &edge_w,
+    );
+    universe.temperature = 0.0;
+
+    Ok((
+        LoadedScenario {
+            universe,
+            zones: raw.zones,
+            nodes: nodes_meta,
+            adj,
+        },
+        snap,
+        ds_name,
+    ))
+}
+
 pub fn load_scenario_from_file(
     path: &str,
     sample_count: usize,
@@ -413,4 +599,47 @@ pub fn load_scenario_from_file(
         nodes: nodes_meta,
         adj,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_dataset_path_maps_known_aliases() {
+        assert_eq!(resolve_dataset_path("math"), "public/live_data.json");
+        assert_eq!(resolve_dataset_path("50k"), "public/global_50k.json");
+        assert_eq!(resolve_dataset_path("global50k"), "public/global_50k.json");
+        assert_eq!(resolve_dataset_path("global"), "public/global_data.json");
+        assert_eq!(resolve_dataset_path("unknown"), "public/global_data.json");
+    }
+
+    #[test]
+    fn apply_preset_updates_builtin_params() {
+        let mut p = SimParams::default();
+        let _ = apply_preset(&mut p, "pure");
+        assert_eq!(p.anchor_strength, 0.0);
+        assert_eq!(p.subfield_cohesion, 0.0);
+        assert!((p.ghost_annealing - 0.35).abs() < 1e-6);
+
+        let mut p2 = SimParams::default();
+        let _ = apply_preset(&mut p2, "tight");
+        assert_eq!(p2.anchor_strength, 0.0);
+        assert!((p2.spring_stiffness - 0.06).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_saved_snapshot_overrides_only_present_fields() {
+        let mut p = SimParams::default();
+        let orig_margin = p.collision_margin;
+        let snap = SavedPresetSnapshot {
+            nebulaRepulsion: Some(0.9),
+            degreeNorm: Some(0.75),
+            ..SavedPresetSnapshot::default()
+        };
+        apply_saved_snapshot(&mut p, &snap);
+        assert!((p.nebula_repulsion - 0.9).abs() < 1e-6);
+        assert!((p.degree_norm - 0.75).abs() < 1e-6);
+        assert_eq!(p.collision_margin, orig_margin);
+    }
 }

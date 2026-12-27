@@ -82,6 +82,7 @@
         </div>
         <select class="kg-select" id="select-dataset">
           <option value="global" selected>All Sciences (Global - 10,000 papers)</option>
+          <option value="global50k">All Sciences Stress Test (Global - 50,000 papers, local)</option>
           <option value="math">Mathematics Only (Original - 1,000 papers)</option>
         </select>
         <div class="kg-note">
@@ -333,11 +334,11 @@
           <span class="name">Globe Radius</span>
         </div>
         <div class="kg-param-controls">
-          <input type="range" class="kg-slider" id="p-globe-radius" min="300" max="2000" step="10" value="660">
-          <input type="number" class="kg-num-input" id="num-globe-radius" min="300" max="2000" step="10" value="660">
+          <input type="range" class="kg-slider" id="p-globe-radius" min="300" max="3000" step="10" value="660">
+          <input type="number" class="kg-num-input" id="num-globe-radius" min="300" max="3000" step="10" value="660">
         </div>
         <div class="kg-note">
-          Physical and visual radius of the 3D sphere (default 660px).<br>
+          Physical and visual radius of the 3D sphere (660px up to 10k; auto-scales by √(N/10k) for larger graphs).<br>
           <span class="dir">&larr; Left:</span> Smaller sphere (tighter packing).<br>
           <span class="dir">&rarr; Right:</span> Huge globe with extra surface area for thousands of papers.
         </div>

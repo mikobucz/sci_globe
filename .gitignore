@@ -13,6 +13,7 @@ env/
 # Large generated datasets & cache (reproducible from python scripts)
 data/
 reports/
+public/global_50k.json
 *.parquet
 *.h5
 *.csv

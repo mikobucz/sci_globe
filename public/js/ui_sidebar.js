@@ -140,6 +140,7 @@ export function setupSidebarBindings(ctx) {
       const val = isInteger ? parseInt(e.target.value, 10) : parseFloat(e.target.value);
       numInput.value = val;
       state.params[paramKey] = val;
+      if (paramKey === 'globeRadius') state.globeRadiusManual = true;
       if (paramKey !== 'simSpeed') bridge.setParam(paramKey, val);
       markSimActive();
     });
@@ -153,6 +154,7 @@ export function setupSidebarBindings(ctx) {
       numInput.value = val;
       slider.value = val;
       state.params[paramKey] = val;
+      if (paramKey === 'globeRadius') state.globeRadiusManual = true;
       if (paramKey !== 'simSpeed') bridge.setParam(paramKey, val);
       markSimActive();
     });

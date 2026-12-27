@@ -1,8 +1,11 @@
+import argparse
 import urllib.request
+import urllib.parse
 import json
 import time
 import os
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 FIELDS = [
     {
@@ -63,11 +66,11 @@ FIELDS = [
     }
 ]
 
-def fetch_field_papers(field_id, target_count=1250):
+def fetch_field_papers(field_id, field_name, target_count=1250):
     papers = []
     page = 1
     per_page = 200
-    
+
     while len(papers) < target_count:
         fetch_n = min(per_page, target_count - len(papers))
         url = (
@@ -77,46 +80,77 @@ def fetch_field_papers(field_id, target_count=1250):
             f"&per_page={fetch_n}&page={page}"
             f"&select=id,doi,title,publication_year,cited_by_count,primary_topic,referenced_works"
         )
-        
+
         req = urllib.request.Request(url, headers={'User-Agent': 'mailto:sci_globe@example.org'})
-        try:
-            with urllib.request.urlopen(req, timeout=25) as resp:
-                data = json.loads(resp.read().decode('utf-8'))
+        fetched = False
+        for attempt in range(5):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:
+                    data = json.loads(resp.read().decode('utf-8'))
                 results = data.get('results', [])
                 if not results:
-                    break
+                    fetched = True
+                    return papers[:target_count]
                 papers.extend(results)
-                print(f"  Field {field_id} page {page}: fetched {len(results)} (total: {len(papers)})")
+                if page == 1 or page % 5 == 0 or len(papers) >= target_count:
+                    print(f"  [{field_name}] page {page}: {len(papers)}/{target_count}")
                 if len(results) < fetch_n:
-                    break
+                    return papers[:target_count]
                 page += 1
-                time.sleep(0.08)
-        except Exception as e:
-            print(f"  Error fetching page {page} for field {field_id}: {e}")
-            time.sleep(1)
+                fetched = True
+                time.sleep(0.15)
+                break
+            except Exception as e:
+                wait = min(10.0, 1.0 * (2 ** attempt))
+                print(f"  [{field_name}] page {page} error (attempt {attempt + 1}/5): {e} — retrying in {wait:.1f}s")
+                time.sleep(wait)
+
+        if not fetched:
+            print(f"  [{field_name}] aborting at {len(papers)} papers after repeated errors")
             break
-            
+
     return papers[:target_count]
 
 def main():
-    os.makedirs("data", exist_ok=True)
+    parser = argparse.ArgumentParser(description="Fetch global science citation graph from OpenAlex.")
+    parser.add_argument("--per-field", type=int, default=1250, help="Target papers per field (8 fields total)")
+    parser.add_argument("--output", default="data/global_dataset.json", help="Output raw dataset JSON path")
+    parser.add_argument("--workers", type=int, default=4, help="Concurrent field fetch workers")
+    args = parser.parse_args()
+
+    out_dir = os.path.dirname(args.output)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
+
     all_nodes = []
     paper_id_map = {}
-    
-    print("=== Fetching Global Science Dataset (8 Fields x 1,250 = 10,000 papers) ===")
-    
+    total_target = len(FIELDS) * args.per_field
+
+    print(f"=== Fetching Global Science Dataset ({len(FIELDS)} Fields x {args.per_field:,} = {total_target:,} papers) ===")
+
+    field_results = {}
+    workers = max(1, min(args.workers, len(FIELDS)))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = {
+            ex.submit(fetch_field_papers, f['id'], f['name'], args.per_field): f
+            for f in FIELDS
+        }
+        for fut in as_completed(futures):
+            f = futures[fut]
+            field_results[f['id']] = fut.result()
+
     for f in FIELDS:
-        print(f"\nFetching {f['name']} (Field {f['id']})...")
-        papers = fetch_field_papers(f['id'], target_count=1250)
-        
+        papers = field_results.get(f['id'], [])
         for p in papers:
             full_id = p.get('id', '')
             short_id = full_id.split('/')[-1]
+            if not short_id or short_id in paper_id_map:
+                continue
             title = p.get('title') or 'Untitled'
             cites = p.get('cited_by_count') or 0
             year = p.get('publication_year') or 2000
-            refs = [r.split('/')[-1] for r in p.get('referenced_works', [])]
-            
+            refs = [r.split('/')[-1] for r in (p.get('referenced_works') or [])]
+
             node = {
                 'id': short_id,
                 'full_id': full_id,
@@ -205,13 +239,13 @@ def main():
                 
     print(f"Final pruned graph edges: {len(final_edges)}")
     
-    out_path = "data/global_dataset.json"
+    out_path = args.output
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump({
             'fields': FIELDS,
             'nodes': all_nodes,
             'edges': final_edges
-        }, f, ensure_ascii=False)
+        }, f, ensure_ascii=False, separators=(',', ':'))
         
     size_mb = os.path.getsize(out_path) / (1024 * 1024)
     print(f"Saved {out_path} ({size_mb:.2f} MB)")

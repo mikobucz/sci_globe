@@ -1,3 +1,4 @@
+import argparse
 import json
 import math
 import random
@@ -5,9 +6,14 @@ import os
 from collections import defaultdict
 
 def main():
-    in_path = "data/global_dataset.json"
+    parser = argparse.ArgumentParser(description="Prepare frontend/CLI JSON dataset from raw OpenAlex graph.")
+    parser.add_argument("--input", default="data/global_dataset.json", help="Input raw dataset JSON path")
+    parser.add_argument("--output", default="public/global_data.json", help="Output processed JSON path")
+    args = parser.parse_args()
+
+    in_path = args.input
     if not os.path.exists(in_path):
-        print("Waiting for dataset...")
+        print(f"Input dataset not found: {in_path}")
         return
         
     with open(in_path, "r", encoding="utf-8") as f:
@@ -158,13 +164,16 @@ def main():
             'sz': round(math.cos(lat) * math.cos(lon), 4)
         })
         
-    out_path = "public/global_data.json"
+    out_path = args.output
+    out_dir = os.path.dirname(out_path)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump({
             'zones': zones,
             'nodes': processed_nodes,
             'edges': edges
-        }, f, ensure_ascii=False)
+        }, f, ensure_ascii=False, separators=(',', ':'))
         
     size_mb = os.path.getsize(out_path) / (1024 * 1024)
     print(f"Saved {out_path} ({size_mb:.2f} MB, {len(processed_nodes)} nodes, {len(edges)} edges)")

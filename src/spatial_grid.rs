@@ -325,3 +325,84 @@ impl SpatialGrid3D {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebuild_inserts_all_nodes_and_clamps_out_of_bounds() {
+        let mut grid = SpatialGrid3D::new(8);
+        let sx = [-2.0, 0.0, 2.0];
+        let sy = [0.0, 0.0, 0.0];
+        let sz = [0.0, 0.0, 0.0];
+        grid.rebuild(&sx, &sy, &sz);
+
+        let mut seen = Vec::new();
+        for &head in &grid.head {
+            let mut cur = head;
+            while cur >= 0 {
+                seen.push(cur as usize);
+                cur = grid.next[cur as usize];
+            }
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, vec![0, 1, 2]);
+        assert_eq!(grid.cell_coords(-2.0, 0.0, 0.0).0, 0);
+        assert_eq!(grid.cell_coords(2.0, 0.0, 0.0).0, grid.dim - 1);
+    }
+
+    #[test]
+    fn rebuild_adaptive_filtered_skips_nodes_above_limit() {
+        let mut grid = SpatialGrid3D::new(8);
+        let sx = [0.0, 0.1, 0.2];
+        let sy = [0.0, 0.0, 0.0];
+        let sz = [0.0, 0.0, 0.0];
+        let r = [2.0, 10.0, 3.0];
+
+        grid.rebuild_adaptive_filtered(&sx, &sy, &sz, &r, 5.0, 0.25, 16);
+        let mut seen = Vec::new();
+        for &head in &grid.head[..grid.dim * grid.dim * grid.dim] {
+            let mut cur = head;
+            while cur >= 0 {
+                seen.push(cur as usize);
+                cur = grid.next[cur as usize];
+            }
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, vec![0, 2]);
+    }
+
+    #[test]
+    fn field_density_and_active_neighbors_are_consistent() {
+        let mut grid = SpatialGrid3D::new(6);
+        let sx = [-0.5, -0.5, 0.5, 0.9];
+        let sy = [0.0, 0.0, 0.0, 0.9];
+        let sz = [0.0, 0.0, 0.0, 0.9];
+        let fields = [1u16, 3, 1, 3];
+
+        grid.build_field_density(&sx, &sy, &sz, &fields);
+        assert_eq!(grid.used_fields_mask, (1 << 1) | (1 << 3));
+        assert_eq!(grid.slot_to_field.len(), 2);
+        assert_eq!(grid.active_cells.len(), 3);
+
+        // Total mass accumulated across all active cells equals node count.
+        let total_w: f32 = grid.active_tot.iter().map(|t| t[3]).sum();
+        assert!((total_w - 4.0).abs() < 1e-6);
+
+        // CSR grouped_nodes contains every node index exactly once.
+        let mut grouped = grid.grouped_nodes[..sx.len()].to_vec();
+        grouped.sort_unstable();
+        assert_eq!(grouped, vec![0, 1, 2, 3]);
+        assert_eq!(*grid.group_offsets.last().unwrap() as usize, sx.len());
+
+        grid.build_active_neighbors(1);
+        assert_eq!(grid.neighbor_offsets.len(), grid.active_cells.len() + 1);
+        // Every active cell must at least include itself as a neighbor.
+        for a in 0..grid.active_cells.len() {
+            let start = grid.neighbor_offsets[a] as usize;
+            let end = grid.neighbor_offsets[a + 1] as usize;
+            assert!(grid.neighbor_active[start..end].contains(&(a as u32)));
+        }
+    }
+}
+

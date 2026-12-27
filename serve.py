@@ -9,7 +9,8 @@ import socket
 import socketserver
 import urllib.parse
 
-PORT = 3000
+HOST = os.environ.get("HOST", "127.0.0.1")
+PORT = int(os.environ.get("PORT", "3000"))
 PUBLIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "public")
 PRESETS_PATH = os.path.join(PUBLIC_DIR, "presets.json")
 GENERATED_MAPS_PATH = os.path.join(PUBLIC_DIR, "generated_maps.json")
@@ -22,6 +23,23 @@ def _safe_snapshot_filename(map_id):
 
 
 class SciGlobeHandler(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".wasm": "application/wasm",
+        ".json": "application/json; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".html": "text/html; charset=utf-8",
+        ".svg": "image/svg+xml",
+    }
+
+    def guess_type(self, path):
+        ext = os.path.splitext(path)[1].lower()
+        if ext in self.extensions_map:
+            return self.extensions_map[ext]
+        return super().guess_type(path)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=PUBLIC_DIR, **kwargs)
 
@@ -144,15 +162,14 @@ class DualStackServer(socketserver.ThreadingTCPServer):
 
 
 if __name__ == "__main__":
-    DualStackServer.allow_reuse_address = True
-    try:
-        httpd = DualStackServer(("::", PORT), SciGlobeHandler)
-    except Exception:
-        # Fallback to standard IPv4 if IPv6 dual-stack fails
-        socketserver.TCPServer.allow_reuse_address = True
-        httpd = socketserver.TCPServer(("", PORT), SciGlobeHandler)
+    if ":" in HOST:
+        DualStackServer.allow_reuse_address = True
+        httpd = DualStackServer((HOST, PORT), SciGlobeHandler)
+    else:
+        socketserver.ThreadingTCPServer.allow_reuse_address = True
+        httpd = socketserver.ThreadingTCPServer((HOST, PORT), SciGlobeHandler)
 
-    print(f"Serving sci_globe on http://localhost:{PORT} (dual-stack IPv4/IPv6)")
+    print(f"Serving sci_globe on http://{HOST}:{PORT} (set HOST=0.0.0.0 for LAN access)")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

@@ -1,0 +1,14 @@
+{
+  "description": "Default quality targets for sci_globe layouts starting from a random scramble: distinct sub-field islands, clean coastline bridges for cross-field/non-obvious connections, low trapping, and readable non-overlapping packing.",
+  "min_knn_field_purity_pct": 70.0,
+  "min_internal_node_purity_pct": 75.0,
+  "require_bridge_below_internal_purity": true,
+  "max_mean_connected_angle_deg": 25.0,
+  "min_citations_within_25deg_pct": 65.0,
+  "max_trapped_pct": 5.0,
+  "min_avg_main_continent_share_pct": 40.0,
+  "min_island_count": 3,
+  "min_cross_island_bridge_pairs": 1,
+  "max_mean_overlap_px": 1.5,
+  "max_step_ms": 80.0
+}

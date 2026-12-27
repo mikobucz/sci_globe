@@ -3,7 +3,7 @@
 3D spherical (S²) force-directed citation graph engine in **Rust + WebAssembly** with a zero-copy **Vanilla JS Canvas** frontend and a native **CLI diagnostics lab** (`sci_globe-cli`).
 
 ## Context Hygiene (DO NOT READ / GREP)
-- `public/global_data.json` (~9 MB) & `public/live_data.json` (~1 MB): huge paper datasets; inspect schema via `src/diagnostics/data.rs` instead.
+- `public/global_data.json` (~9 MB), `public/live_data.json` (~1 MB) & `public/global_50k.json` (~50.8 MB, gitignored/local-only): huge paper datasets; inspect schema via `src/diagnostics/data.rs` instead.
 - `public/generated/*.json`: saved 3D coordinate snapshots.
 - `public/pkg/`: **generated** `wasm-bindgen` output — never edit manually.
 - `target/`, `assets/`, `Cargo.lock`: build artifacts & binary assets.
@@ -16,7 +16,8 @@
 - `src/physics_3d.rs` — **Single source of truth** for S² Riemann tangent dynamics: anchors, dynamic field cohesion, O(N) field-density nebula repulsion, geodesic Hooke citation springs, velocity projection/clamping. Exposes `step_3d` (WASM/fast) and `step_3d_timed` (native profiler).
 - `src/pbd.rs` — O(N) adaptive 3D voxel XPBD circle packing with hub-splitting & two-phase ghost annealing (`resolve_collisions_3d` / `resolve_collisions_3d_timed`).
 - `src/spatial_grid.rs` — Allocation-free flat linked-list `SpatialGrid3D` + field-density accumulator.
-- `src/main.rs` — `sci_globe-cli` headless simulation lab, profiler, island cartographer, and `--save-map` generator.
+- `src/main.rs` — `sci_globe-cli` thin entry point orchestrating `src/cli/`.
+- `src/cli/` — modular CLI helpers (`args.rs` flag parsing, `targets.rs` `targets.json` evaluation, `report.rs` formatting/JSON dump/`--save-map`).
 - `src/diagnostics/` *(native-only, excluded from `.wasm`)*:
   - `mod.rs` — public re-exports & convergence/SO(3) tests.
   - `data.rs` — dataset JSON structs, deterministic sampling, preset loading (`public/presets.json`).
@@ -34,7 +35,9 @@
 - `ui_saved_maps.js` — Saved maps drawer, snapshot export/import/instant load.
 
 ### Tooling & Tests
-- `serve.py` — Local dev server on `http://localhost:3000` with `/api/presets` and `/api/generated_maps`.
+- `targets.json` — Default quality thresholds used by `sci_globe-cli --check` (purity, geodesic distance, trapping, islands, bridges, overlap, step time).
+- `serve.py` — Local dev server bound to `127.0.0.1:3000` by default (override with `HOST`) with `/api/presets` and `/api/generated_maps`.
+- `.github/workflows/ci.yml` — Runs `cargo test --release` and all Node JS/WASM test suites on push/PR to `main`.
 - `scripts/check.mjs` — Single-command test runner (Rust + all JS tests; pass `--wasm` to rebuild WASM first).
 - `scripts/prepare_*.py`, `scripts/build_*.py` — Offline OpenAlex dataset preparation scripts.
 - `tests/renderer_test.mjs`, `tests/worker_bridge_test.mjs`, `tests/wasm_e2e_test.mjs`, `tests/bench.mjs` — Node built-in test runner suites & benchmark.

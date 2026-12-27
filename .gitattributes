@@ -1,0 +1,25 @@
+# Normalize text files to LF in the repository and working tree to avoid CRLF diff noise.
+* text=auto eol=lf
+
+# Explicit text types
+*.rs text eol=lf
+*.toml text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.json text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.wasm binary
+*.parquet binary
+*.h5 binary

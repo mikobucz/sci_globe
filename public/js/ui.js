@@ -2,7 +2,7 @@
 
 import { SimBridge } from './wasm_loader.js';
 import { AtlasRenderer, projectSphere, unprojectScreenToSphere } from './renderer.js';
-import { DEFAULT_PARAMS, escapeHtml } from './params.js';
+import { DEFAULT_PARAMS, escapeHtml, recommendedGlobeRadius } from './params.js';
 import { setupSidebarBindings, syncInputsWithParams } from './ui_sidebar.js';
 import { setupSavedMapsBindings, applyGeneratedMap } from './ui_saved_maps.js';
 
@@ -60,7 +60,8 @@ function resetCameraView() {
   state.camera.targetX = window.innerWidth / 2;
   state.camera.targetY = window.innerHeight / 2;
   const minDim = Math.min(window.innerWidth, window.innerHeight);
-  state.camera.targetScale = minDim / 1420;
+  const globeR = state.params.globeRadius || 660;
+  state.camera.targetScale = minDim / (globeR * 2.15);
   state.camera.x = state.camera.targetX;
   state.camera.y = state.camera.targetY;
   state.camera.scale = state.camera.targetScale;
@@ -80,6 +81,18 @@ function scrambleConfetti(rollNewSeed = true) {
 
 function rebuildActiveSubset() {
   bridge.rebuildSubset(state.params);
+  if (!state.globeRadiusManual) {
+    const recR = recommendedGlobeRadius(bridge.nodes.length);
+    if (state.params.globeRadius !== recR) {
+      state.params.globeRadius = recR;
+      const rSlider = document.getElementById('p-globe-radius');
+      const rNum = document.getElementById('num-globe-radius');
+      if (rSlider) rSlider.value = String(recR);
+      if (rNum) rNum.value = String(recR);
+      bridge.setParam('globeRadius', recR);
+      resetCameraView();
+    }
+  }
   dom.nodeCountEl.innerText = `${bridge.nodes.length.toLocaleString()} papers`;
   renderDisciplineLegend();
   markSimActive();
@@ -89,7 +102,36 @@ async function loadDataset(datasetName) {
   dom.statusDot.className = 'status-dot frozen';
   dom.statusText.innerText = 'Loading dataset...';
   state.activeFieldId = null;
-  await bridge.loadDatasetFile(datasetName);
+  state.globeRadiusManual = false;
+  try {
+    await bridge.loadDatasetFile(datasetName);
+  } catch (err) {
+    console.error(err);
+    dom.statusText.innerText =
+      datasetName === 'global50k'
+        ? 'Missing public/global_50k.json (generate locally)'
+        : `Dataset load error: ${err.message}`;
+    return;
+  }
+
+  const maxAvail = Math.max(100, bridge.allAvailableNodes.length);
+  const sampleSlider = document.getElementById('p-sample-count');
+  const sampleNum = document.getElementById('num-sample-count');
+  const step = maxAvail >= 20000 ? 500 : 50;
+  if (sampleSlider) {
+    sampleSlider.max = String(maxAvail);
+    sampleSlider.step = String(step);
+  }
+  if (sampleNum) {
+    sampleNum.max = String(maxAvail);
+    sampleNum.step = String(step);
+  }
+  if (state.params.sampleCount > maxAvail) {
+    state.params.sampleCount = maxAvail;
+    if (sampleSlider) sampleSlider.value = String(maxAvail);
+    if (sampleNum) sampleNum.value = String(maxAvail);
+  }
+
   rebuildActiveSubset();
   resetCameraView();
 }
@@ -321,7 +363,7 @@ function setupEventListeners() {
     (e) => {
       e.preventDefault();
       const z = e.deltaY < 0 ? 1.12 : 0.89;
-      const newScale = Math.min(5.0, Math.max(0.15, state.camera.scale * z));
+      const newScale = Math.min(5.0, Math.max(0.08, state.camera.scale * z));
       state.camera.scale = newScale;
       state.camera.targetScale = newScale;
     },
@@ -389,7 +431,7 @@ function setupEventListeners() {
           e.touches[0].clientY - e.touches[1].clientY
         );
         if (lastPinchDist && dist > 0) {
-          const newScale = Math.min(5.0, Math.max(0.15, state.camera.scale * (dist / lastPinchDist)));
+          const newScale = Math.min(5.0, Math.max(0.08, state.camera.scale * (dist / lastPinchDist)));
           state.camera.scale = newScale;
           state.camera.targetScale = newScale;
         }
@@ -482,6 +524,32 @@ const uiContext = {
   flyToLatLon,
 };
 
+async function updateOptionalDatasetAvailability() {
+  const select = document.getElementById('select-dataset');
+  if (!select) return;
+  const opt50k = select.querySelector('option[value="global50k"]');
+  if (!opt50k) return;
+
+  try {
+    const res = await fetch('global_50k.json', { method: 'HEAD', cache: 'no-store' });
+    if (!res.ok) {
+      opt50k.hidden = true;
+      opt50k.disabled = true;
+      if (state.params.dataset === 'global50k') {
+        state.params.dataset = 'global';
+        select.value = 'global';
+      }
+    }
+  } catch (_) {
+    opt50k.hidden = true;
+    opt50k.disabled = true;
+    if (state.params.dataset === 'global50k') {
+      state.params.dataset = 'global';
+      select.value = 'global';
+    }
+  }
+}
+
 async function boot() {
   renderer.resize();
   window.addEventListener('resize', () => renderer.resize());
@@ -490,6 +558,7 @@ async function boot() {
   dom.statusText.innerText = 'Loading dataset...';
 
   await bridge.initialize();
+  void updateOptionalDatasetAvailability();
 
   let bootedFromShowcase = false;
   try {

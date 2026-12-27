@@ -1,7 +1,8 @@
 //! 3D spherical island cartography (connected spatial clusters, purity, TF-IDF keywords).
 
 use super::data::LoadedScenario;
-use super::layout::xyz_to_lat_lon;
+use super::layout::{island_threshold_rad, xyz_to_lat_lon};
+use crate::spatial_grid::SpatialGrid3D;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -83,8 +84,19 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
         node_tokens.push(toks);
     }
 
+    let max_r = u.r.iter().copied().fold(4.0f32, f32::max);
+    let max_thresh_rad = island_threshold_rad(max_r, max_r, u.globe_radius);
+    let max_thresh_chord = (2.0 * (max_thresh_rad * 0.5).sin()).max(0.05);
+    let mut isl_grid = SpatialGrid3D::new(16);
+    isl_grid.rebuild_adaptive(&u.sx, &u.sy, &u.sz, max_thresh_chord, 32);
+    let gdim = isl_grid.dim;
+    let gdim_i = gdim as i32;
+    let gdim_sq = gdim * gdim;
+
     let mut dossiers = Vec::new();
     let mut island_members: Vec<Vec<usize>> = Vec::new();
+    let mut island_centers: Vec<(f32, f32, f32)> = Vec::new();
+    let mut visited = vec![false; n];
 
     for (z_idx, zone) in scen.zones.iter().enumerate() {
         let f_nodes: Vec<usize> = (0..n)
@@ -94,31 +106,57 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
             continue;
         }
 
-        let mut visited: HashSet<usize> = HashSet::new();
         let mut components: Vec<Vec<usize>> = Vec::new();
 
         for &start in &f_nodes {
-            if visited.contains(&start) {
+            if visited[start] {
                 continue;
             }
             let mut comp = Vec::new();
             let mut q = vec![start];
-            visited.insert(start);
+            visited[start] = true;
             while let Some(curr) = q.pop() {
                 comp.push(curr);
                 let ax = u.sx[curr];
                 let ay = u.sy[curr];
                 let az = u.sz[curr];
-                for &cand in &f_nodes {
-                    if !visited.contains(&cand) {
-                        let dot = (ax * u.sx[cand] + ay * u.sy[cand] + az * u.sz[cand]).clamp(-1.0, 1.0);
-                        let theta = dot.acos();
-                        // Tight coastal threshold: touching or separated by narrow strait (<= 2.6x sum of radii or ~6.5 deg)
-                        let thresh_rad =
-                            ((u.r[curr] + u.r[cand]) * 2.6 / u.globe_radius).max(0.115);
-                        if theta <= thresh_rad {
-                            visited.insert(cand);
-                            q.push(cand);
+                let (cx, cy, cz) = isl_grid.cell_coords(ax, ay, az);
+                let cxi = cx as i32;
+                let cyi = cy as i32;
+                let czi = cz as i32;
+                for dz in -1..=1 {
+                    let nz = czi + dz;
+                    if nz < 0 || nz >= gdim_i {
+                        continue;
+                    }
+                    let z_off = (nz as usize) * gdim_sq;
+                    for dy in -1..=1 {
+                        let ny = cyi + dy;
+                        if ny < 0 || ny >= gdim_i {
+                            continue;
+                        }
+                        let yz_off = z_off + (ny as usize) * gdim;
+                        for dx in -1..=1 {
+                            let nx = cxi + dx;
+                            if nx < 0 || nx >= gdim_i {
+                                continue;
+                            }
+                            let mut cand_i32 = isl_grid.head[yz_off + (nx as usize)];
+                            while cand_i32 >= 0 {
+                                let cand = cand_i32 as usize;
+                                if !visited[cand] && u.field_idx[cand] as usize == z_idx {
+                                    let dot = (ax * u.sx[cand] + ay * u.sy[cand] + az * u.sz[cand])
+                                        .clamp(-1.0, 1.0);
+                                    let theta = dot.acos();
+                                    let thresh_rad =
+                                        island_threshold_rad(u.r[curr], u.r[cand], u.globe_radius);
+                                    if theta <= thresh_rad {
+                                        visited[cand] = true;
+                                        q.push(cand);
+                                    }
+                                }
+                                cand_i32 = isl_grid.next[cand];
+                            }
                         }
                     }
                 }
@@ -251,6 +289,7 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
                 .collect();
 
             island_members.push(comp);
+            island_centers.push((cx, cy, cz));
             dossiers.push(IslandDossier {
                 field_name: zone.name.clone(),
                 island_rank: rank + 1,
@@ -281,21 +320,54 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
     }
 
     for a in 0..num_islands {
+        let mut bridge_stats: HashMap<usize, (usize, Option<(usize, usize, f32)>)> = HashMap::new();
+        for &na in &island_members[a] {
+            for &adj_nb in &scen.adj[na] {
+                if let Some(b) = node_to_island[adj_nb] {
+                    if b != a && dossiers[a].field_name != dossiers[b].field_name {
+                        let entry = bridge_stats.entry(b).or_insert((0, None));
+                        entry.0 += 1;
+                        let score = scen.nodes[na].citations + scen.nodes[adj_nb].citations;
+                        if entry.1.map_or(true, |(_, _, s)| score > s) {
+                            entry.1 = Some((na, adj_nb, score));
+                        }
+                    }
+                }
+            }
+        }
+
+        let (cax, cay, caz) = island_centers[a];
+        let ra = dossiers[a].radius_deg;
+        let stride_a = (island_members[a].len() / 200).max(1);
+
         let mut neighbors: Vec<IslandBorderNeighbor> = Vec::new();
         for b in 0..num_islands {
             if a == b || dossiers[a].field_name == dossiers[b].field_name {
                 continue;
             }
+            let (bridge_count, best_bridge_pair) =
+                bridge_stats.get(&b).copied().unwrap_or((0, None));
+
+            let (cbx, cby, cbz) = island_centers[b];
+            let center_deg = (cax * cbx + cay * cby + caz * cbz)
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees();
+            let bound_gap_deg = center_deg - (ra + dossiers[b].radius_deg);
+
+            if bound_gap_deg > 22.0 && bridge_count == 0 {
+                continue;
+            }
+
             let mut min_angle_rad = f32::MAX;
             let mut closest_pair: Option<(usize, usize)> = None;
-            let mut bridge_count = 0usize;
-            let mut best_bridge_pair: Option<(usize, usize, f32)> = None;
+            let stride_b = (island_members[b].len() / 200).max(1);
 
-            for &na in &island_members[a] {
+            for &na in island_members[a].iter().step_by(stride_a) {
                 let ax = u.sx[na];
                 let ay = u.sy[na];
                 let az = u.sz[na];
-                for &nb in &island_members[b] {
+                for &nb in island_members[b].iter().step_by(stride_b) {
                     let dot = (ax * u.sx[nb] + ay * u.sy[nb] + az * u.sz[nb]).clamp(-1.0, 1.0);
                     let ang = dot.acos();
                     if ang < min_angle_rad {
@@ -303,18 +375,13 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
                         closest_pair = Some((na, nb));
                     }
                 }
-                for &adj_nb in &scen.adj[na] {
-                    if node_to_island[adj_nb] == Some(b) {
-                        bridge_count += 1;
-                        let score = scen.nodes[na].citations + scen.nodes[adj_nb].citations;
-                        if best_bridge_pair.map_or(true, |(_, _, s)| score > s) {
-                            best_bridge_pair = Some((na, adj_nb, score));
-                        }
-                    }
-                }
             }
 
-            let min_deg = min_angle_rad.to_degrees();
+            let min_deg = if min_angle_rad < f32::MAX {
+                min_angle_rad.to_degrees()
+            } else {
+                bound_gap_deg.max(0.0)
+            };
             if min_deg <= 22.0 || bridge_count > 0 {
                 let sample_pair = best_bridge_pair
                     .map(|(na, nb, _)| {
@@ -354,4 +421,116 @@ pub fn analyze_islands(scen: &LoadedScenario, min_island_size: usize) -> Vec<Isl
     }
 
     dossiers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::data::{NodeMeta, RawZone};
+    use crate::engine::{SimParams, Universe};
+
+    #[test]
+    fn tokenize_title_filters_stop_words_and_short_tokens() {
+        let toks = tokenize_title("The Quantum Field Theory of Gravity in 2024");
+        assert!(toks.contains(&"quantum".to_string()));
+        assert!(toks.contains(&"field".to_string()));
+        assert!(toks.contains(&"gravity".to_string()));
+        assert!(!toks.contains(&"the".to_string()));
+        assert!(!toks.contains(&"theory".to_string()));
+        assert!(!toks.contains(&"2024".to_string()));
+    }
+
+    #[test]
+    fn analyze_islands_detects_clusters_and_bridge_edge() {
+        let zones = vec![
+            RawZone {
+                id: "math".to_string(),
+                name: "Mathematics".to_string(),
+                color: "#3b82f6".to_string(),
+                cx: 0.0,
+                cy: 0.0,
+                sx: 0.0,
+                sy: 0.0,
+                sz: 1.0,
+            },
+            RawZone {
+                id: "phys".to_string(),
+                name: "Physics".to_string(),
+                color: "#ef4444".to_string(),
+                cx: 0.0,
+                cy: 0.0,
+                sx: 0.1,
+                sy: 0.0,
+                sz: 0.995,
+            },
+        ];
+
+        let sx = [0.0, 0.01, -0.01, 0.0, 0.18, 0.19, 0.17, 0.18];
+        let sy = [0.0, 0.01, 0.01, -0.01, 0.0, 0.01, 0.01, -0.01];
+        let sz = [1.0, 1.0, 1.0, 1.0, 0.98, 0.98, 0.98, 0.98];
+        let fields = [0u16, 0, 0, 0, 1, 1, 1, 1];
+        // One cross-field bridge edge (node 0 -> node 4)
+        let edge_u = [0u32, 1, 2, 4, 5, 6, 0];
+        let edge_v = [1u32, 2, 3, 5, 6, 7, 4];
+        let edge_w = [1.0; 7];
+        let cites = [50.0; 8];
+
+        let mut universe = Universe::new();
+        universe.params = SimParams::default();
+        universe.globe_radius = 660.0;
+        universe.load_graph(
+            &sx, &sy, &sz, &sx, &sy, &sz, &cites, &fields, &edge_u, &edge_v, &edge_w,
+        );
+        for i in 0..8 {
+            let norm = (sx[i] * sx[i] + sy[i] * sy[i] + sz[i] * sz[i]).sqrt();
+            universe.sx[i] = sx[i] / norm;
+            universe.sy[i] = sy[i] / norm;
+            universe.sz[i] = sz[i] / norm;
+            universe.r[i] = 2.0;
+        }
+
+        let mut adj = vec![Vec::new(); 8];
+        for (&u, &v) in edge_u.iter().zip(edge_v.iter()) {
+            adj[u as usize].push(v as usize);
+            adj[v as usize].push(u as usize);
+        }
+
+        let titles = [
+            "Algebraic Geometry Curves",
+            "Algebraic Geometry Surfaces",
+            "Algebraic Topology Homology",
+            "Algebraic Number Theory",
+            "Quantum Chromodynamics Lattice",
+            "Quantum Gravity Strings",
+            "Quantum Entanglement States",
+            "Quantum Field Renormalization",
+        ];
+        let nodes = (0..8)
+            .map(|i| NodeMeta {
+                idx: i,
+                id: format!("W{}", i),
+                title: titles[i].to_string(),
+                year: 2021,
+                citations: 50.0,
+                field_idx: fields[i],
+                field_name: zones[fields[i] as usize].name.clone(),
+            })
+            .collect();
+
+        let scen = LoadedScenario {
+            universe,
+            zones,
+            nodes,
+            adj,
+        };
+
+        let islands = analyze_islands(&scen, 4);
+        assert_eq!(islands.len(), 2);
+        let math_isl = islands.iter().find(|d| d.field_name == "Mathematics").unwrap();
+        assert_eq!(math_isl.node_count, 4);
+        assert_eq!(math_isl.internal_edges, 3);
+        assert_eq!(math_isl.external_cross_field_edges, 1);
+        assert!(math_isl.keywords_tfidf.iter().any(|k| k == "algebraic"));
+        assert_eq!(math_isl.closest_foreign_neighbors[0].citation_bridges, 1);
+    }
 }
