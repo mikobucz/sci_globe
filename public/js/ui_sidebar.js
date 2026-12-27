@@ -1,5 +1,7 @@
 // Sidebar controls, parameter sliders, search/navigation, and preset CRUD for sci_globe.
 
+import { MAX_BROWSER_PAPERS } from './params.js';
+
 const BUILTIN_PRESETS = {
   anchors: { anchorStrength: 1.0, subfieldCohesion: 0.0, ghostAnnealing: 0.0, nebulaRepulsion: 0.0 },
   pure: { anchorStrength: 0.0, subfieldCohesion: 0.0, ghostAnnealing: 0.35, nebulaRepulsion: 0.0 },
@@ -54,8 +56,6 @@ const SLIDER_PAIRS = [
 
 export function syncInputsWithParams(state) {
   const p = state.params;
-  const selDs = document.getElementById('select-dataset');
-  if (selDs && p.dataset) selDs.value = p.dataset;
 
   const setVal = (sliderId, numId, val) => {
     const s = document.getElementById(sliderId);
@@ -89,6 +89,7 @@ export function setupSidebarBindings(ctx) {
     dom,
     loadDataset,
     rebuildActiveSubset,
+    startNewSimulation,
     markSimActive,
     resetCameraView,
     scrambleConfetti,
@@ -104,31 +105,46 @@ export function setupSidebarBindings(ctx) {
     dom.sidebar.classList.remove('open');
   });
 
-  document.getElementById('select-dataset').addEventListener('change', async (e) => {
-    state.params.dataset = e.target.value;
-    await loadDataset(state.params.dataset);
-  });
+  const btnStartNewSim = document.getElementById('btn-start-new-sim');
+  if (btnStartNewSim) {
+    btnStartNewSim.addEventListener('click', () => {
+      void startNewSimulation();
+    });
+  }
 
   const sampleSlider = document.getElementById('p-sample-count');
   const sampleNum = document.getElementById('num-sample-count');
   const updateSample = (val) => {
-    state.params.sampleCount = parseInt(val, 10) || 1000;
+    const parsed = parseInt(val, 10) || 1000;
+    state.params.sampleCount = Math.min(MAX_BROWSER_PAPERS, Math.max(100, parsed));
     sampleSlider.value = state.params.sampleCount;
     sampleNum.value = state.params.sampleCount;
-    rebuildActiveSubset();
+    if (state.isStandalonePack) {
+      void startNewSimulation();
+    } else {
+      rebuildActiveSubset();
+    }
   };
   sampleSlider.addEventListener('input', (e) => updateSample(e.target.value));
   sampleNum.addEventListener('change', (e) => updateSample(e.target.value));
 
   document.getElementById('input-dataset-seed').addEventListener('change', (e) => {
     state.params.datasetSeed = parseInt(e.target.value, 10) || 1337;
-    rebuildActiveSubset();
+    if (state.isStandalonePack) {
+      void startNewSimulation();
+    } else {
+      rebuildActiveSubset();
+    }
   });
 
   const chkOnlyConnected = document.getElementById('chk-only-connected');
   chkOnlyConnected.addEventListener('change', (e) => {
     state.params.onlyConnected = e.target.checked;
-    rebuildActiveSubset();
+    if (state.isStandalonePack) {
+      void startNewSimulation();
+    } else {
+      rebuildActiveSubset();
+    }
   });
 
   for (const [sliderId, numId, paramKey, isInteger] of SLIDER_PAIRS) {
@@ -142,7 +158,7 @@ export function setupSidebarBindings(ctx) {
       state.params[paramKey] = val;
       if (paramKey === 'globeRadius') state.globeRadiusManual = true;
       if (paramKey !== 'simSpeed') bridge.setParam(paramKey, val);
-      markSimActive();
+      if (!state.isStandalonePack) markSimActive();
     });
 
     numInput.addEventListener('change', (e) => {
@@ -156,7 +172,7 @@ export function setupSidebarBindings(ctx) {
       state.params[paramKey] = val;
       if (paramKey === 'globeRadius') state.globeRadiusManual = true;
       if (paramKey !== 'simSpeed') bridge.setParam(paramKey, val);
-      markSimActive();
+      if (!state.isStandalonePack) markSimActive();
     });
   }
 
@@ -173,17 +189,33 @@ export function setupSidebarBindings(ctx) {
     });
   }
 
-  document.getElementById('btn-scramble').addEventListener('click', () => scrambleConfetti(true));
+  document.getElementById('btn-scramble').addEventListener('click', () => {
+    if (state.isStandalonePack) {
+      void startNewSimulation();
+    } else {
+      scrambleConfetti(true);
+    }
+  });
 
   const inputScramble = document.getElementById('input-scramble-seed');
   if (inputScramble) {
     inputScramble.addEventListener('change', (e) => {
       state.params.scrambleSeed = parseInt(e.target.value, 10) || 42;
-      scrambleConfetti(false);
+      if (state.isStandalonePack) {
+        void startNewSimulation();
+      } else {
+        scrambleConfetti(false);
+      }
     });
   }
 
-  document.getElementById('btn-reheat').addEventListener('click', markSimActive);
+  document.getElementById('btn-reheat').addEventListener('click', () => {
+    if (state.isStandalonePack) {
+      void startNewSimulation();
+    } else {
+      markSimActive();
+    }
+  });
 
   const btnPause = document.getElementById('btn-pause');
   btnPause.addEventListener('click', () => {

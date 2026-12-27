@@ -10,8 +10,8 @@ mod cli;
 use cli::args::{apply_overrides, parse_args, print_maps_and_exit, print_presets_and_exit, EarlyExit};
 use cli::report::{
     print_check, print_inspections, print_islands, print_overlaps_and_continents, print_profile,
-    print_scorecard, save_generated_map, write_full_dump, FullDumpReport, RunConfig,
-    SerializableSimParams,
+    print_scorecard, save_generated_map, save_standalone_pack, write_full_dump, FullDumpReport,
+    RunConfig, SerializableSimParams,
 };
 use cli::targets::{evaluate_targets, load_targets};
 use sci_globe::diagnostics::{
@@ -231,6 +231,19 @@ fn main() {
     if let Some(map_name) = opts.save_map {
         save_generated_map(
             &map_name,
+            &opts.preset,
+            &final_dataset,
+            final_ds_seed,
+            final_scramble_seed,
+            final_only_conn,
+            &scen,
+            &rep,
+        );
+    }
+
+    if let Some(pack_name) = opts.save_pack {
+        save_standalone_pack(
+            &pack_name,
             &opts.preset,
             &final_dataset,
             final_ds_seed,

@@ -1,5 +1,7 @@
 // Single source of truth for sci_globe simulation parameters & shared HTML escaping.
 
+export const MAX_BROWSER_PAPERS = 10000;
+
 export const PARAM_KEYS = [
   'radiusScale',
   'anchorStrength',

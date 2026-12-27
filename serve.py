@@ -32,6 +32,7 @@ class SciGlobeHandler(http.server.SimpleHTTPRequestHandler):
         ".css": "text/css; charset=utf-8",
         ".html": "text/html; charset=utf-8",
         ".svg": "image/svg+xml",
+        ".bin": "application/octet-stream",
     }
 
     def guess_type(self, path):
@@ -126,11 +127,12 @@ class SciGlobeHandler(http.server.SimpleHTTPRequestHandler):
 
                 removed = [m for m in maps if m.get("id") == map_id]
                 for m in removed:
-                    rel_snap = m.get("snapshotFile")
-                    if isinstance(rel_snap, str) and rel_snap.startswith("generated/"):
-                        abs_snap = os.path.abspath(os.path.join(PUBLIC_DIR, rel_snap))
-                        if abs_snap.startswith(os.path.abspath(GENERATED_DIR) + os.sep) and os.path.exists(abs_snap):
-                            os.remove(abs_snap)
+                    for key in ("snapshotFile", "positionsFile", "metaFile"):
+                        rel_snap = m.get(key)
+                        if isinstance(rel_snap, str) and rel_snap.startswith("generated/"):
+                            abs_snap = os.path.abspath(os.path.join(PUBLIC_DIR, rel_snap))
+                            if abs_snap.startswith(os.path.abspath(GENERATED_DIR) + os.sep) and os.path.exists(abs_snap):
+                                os.remove(abs_snap)
 
                 maps = [m for m in maps if m.get("id") != map_id]
                 with open(GENERATED_MAPS_PATH, "w", encoding="utf-8") as f:

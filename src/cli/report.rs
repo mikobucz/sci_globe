@@ -427,3 +427,200 @@ pub fn save_generated_map(
         }
     }
 }
+
+/// Encodes unit-sphere node positions in little-endian SoA binary format:
+/// `[0..4]` magic `"SGLB"`, `[4..8]` version `1u32`, `[8..12]` node_count `u32`, `[12..16]` flags `0u32`,
+/// followed by `sx[N]`, `sy[N]`, `sz[N]` as `f32` LE arrays.
+pub fn encode_positions_bin(sx: &[f32], sy: &[f32], sz: &[f32]) -> Vec<u8> {
+    let n = sx.len().min(sy.len()).min(sz.len());
+    let mut buf = Vec::with_capacity(16 + n * 12);
+    buf.extend_from_slice(b"SGLB");
+    buf.extend_from_slice(&1u32.to_le_bytes());
+    buf.extend_from_slice(&(n as u32).to_le_bytes());
+    buf.extend_from_slice(&0u32.to_le_bytes());
+    for &v in &sx[..n] {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for &v in &sy[..n] {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    for &v in &sz[..n] {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    buf
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn save_standalone_pack(
+    map_name: &str,
+    preset: &str,
+    final_dataset: &str,
+    final_ds_seed: u32,
+    final_scramble_seed: u32,
+    final_only_conn: bool,
+    scen: &LoadedScenario,
+    rep: &LayoutDiagnosticReport,
+) {
+    let elapsed_sec = rep.profile.total_us / 1_000_000.0;
+    let fps = if rep.profile.total_us > 0.0 {
+        (rep.profile.steps_executed as f64) / elapsed_sec
+    } else {
+        0.0
+    };
+    let map_id = format!("pack_{}_{}", scen.nodes.len(), final_scramble_seed);
+    let n = scen.nodes.len();
+
+    let bin_bytes = encode_positions_bin(
+        &scen.universe.sx[..n],
+        &scen.universe.sy[..n],
+        &scen.universe.sz[..n],
+    );
+
+    let mut ids = Vec::with_capacity(n);
+    let mut titles = Vec::with_capacity(n);
+    let mut citations = Vec::with_capacity(n);
+    let mut years = Vec::with_capacity(n);
+    let mut field_idx = Vec::with_capacity(n);
+    for node in &scen.nodes {
+        ids.push(node.id.as_str());
+        titles.push(node.title.as_str());
+        citations.push(node.citations.round() as i64);
+        years.push(node.year);
+        field_idx.push(node.field_idx);
+    }
+
+    let zones_json: Vec<serde_json::Value> = scen
+        .zones
+        .iter()
+        .map(|z| {
+            serde_json::json!({
+                "id": z.id,
+                "name": z.name,
+                "color": z.color,
+                "sx": z.sx,
+                "sy": z.sy,
+                "sz": z.sz
+            })
+        })
+        .collect();
+
+    let up = &scen.universe.params;
+    let meta_payload = serde_json::json!({
+        "version": 1,
+        "dataset": final_dataset,
+        "sampleCount": n,
+        "onlyConnected": final_only_conn,
+        "globeRadius": scen.universe.globe_radius,
+        "params": {
+            "radiusScale": up.radius_scale,
+            "anchorStrength": up.anchor_strength,
+            "subfieldCohesion": up.subfield_cohesion,
+            "ghostAnnealing": up.ghost_annealing,
+            "nebulaRepulsion": up.nebula_repulsion,
+            "nebulaCutoff": up.nebula_cutoff,
+            "springStiffness": up.spring_stiffness,
+            "degreeNorm": up.degree_norm,
+            "bridgeMult": up.bridge_mult,
+            "springGap": up.spring_gap,
+            "sizeExponent": up.size_exponent,
+            "massExponent": up.mass_exponent,
+            "collisionMargin": up.collision_margin,
+            "globeRadius": scen.universe.globe_radius
+        },
+        "zones": zones_json,
+        "ids": ids,
+        "titles": titles,
+        "citations": citations,
+        "years": years,
+        "fieldIdx": field_idx
+    });
+
+    let bin_rel = format!("generated/{}.bin", map_id);
+    let bin_disk = format!("public/{}", bin_rel);
+    let meta_rel = format!("generated/{}.meta.json", map_id);
+    let meta_disk = format!("public/{}", meta_rel);
+
+    let _ = fs::create_dir_all("public/generated");
+    let bin_saved = fs::write(&bin_disk, &bin_bytes).is_ok();
+    let meta_bytes = serde_json::to_string(&meta_payload).unwrap_or_default();
+    let meta_saved = !meta_bytes.is_empty() && fs::write(&meta_disk, &meta_bytes).is_ok();
+
+    if !bin_saved || !meta_saved {
+        eprintln!(
+            "[ERROR] Failed to write standalone pack files: bin_saved={} meta_saved={}",
+            bin_saved, meta_saved
+        );
+        return;
+    }
+
+    let new_entry = serde_json::json!({
+        "id": map_id,
+        "name": map_name,
+        "preset": preset,
+        "dataset": final_dataset,
+        "sampleCount": n,
+        "datasetSeed": final_ds_seed,
+        "scrambleSeed": final_scramble_seed,
+        "onlyConnected": final_only_conn,
+        "globeRadius": scen.universe.globe_radius,
+        "computeTime": format!("{:.1}s", elapsed_sec),
+        "source": "Terminal CLI (sci_globe-cli)",
+        "timestamp": "CLI run",
+        "standalone": true,
+        "positionsFile": bin_rel,
+        "metaFile": meta_rel,
+        "metrics": {
+            "knnPurity": format!("{:.1}%", rep.knn_field_purity_pct),
+            "trappedPct": format!("{:.2}%", rep.trapped_pct),
+            "fps": format!("{:.1}", fps)
+        }
+    });
+
+    let mut maps_list: Vec<serde_json::Value> = Vec::new();
+    if let Ok(content) = fs::read_to_string("public/generated_maps.json") {
+        if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&content) {
+            maps_list = arr;
+        }
+    }
+    maps_list.retain(|m| m.get("id").and_then(|v| v.as_str()) != Some(&map_id));
+    maps_list.insert(0, new_entry);
+    if let Ok(serialized) = serde_json::to_string_pretty(&maps_list) {
+        let _ = fs::write("public/generated_maps.json", serialized);
+        println!(
+            "\n[Zapisano standalone pack do public/generated_maps.json pod nazwa: '{}']",
+            map_name
+        );
+        println!(
+            "[Pozycje binarne: {} ({:.1} KB) | Metadane: {} ({:.1} KB)]",
+            bin_disk,
+            bin_bytes.len() as f64 / 1024.0,
+            meta_disk,
+            meta_bytes.len() as f64 / 1024.0
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_positions_bin_writes_sglb_header_and_soa_floats() {
+        let sx = [1.0f32, 0.0];
+        let sy = [0.0f32, -1.0];
+        let sz = [0.5f32, 0.25];
+        let bytes = encode_positions_bin(&sx, &sy, &sz);
+
+        assert_eq!(bytes.len(), 16 + 2 * 12);
+        assert_eq!(&bytes[0..4], b"SGLB");
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 0);
+        assert_eq!(f32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1.0);
+        assert_eq!(f32::from_le_bytes(bytes[20..24].try_into().unwrap()), 0.0);
+        assert_eq!(f32::from_le_bytes(bytes[24..28].try_into().unwrap()), 0.0);
+        assert_eq!(f32::from_le_bytes(bytes[28..32].try_into().unwrap()), -1.0);
+        assert_eq!(f32::from_le_bytes(bytes[32..36].try_into().unwrap()), 0.5);
+        assert_eq!(f32::from_le_bytes(bytes[36..40].try_into().unwrap()), 0.25);
+    }
+}

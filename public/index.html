@@ -39,9 +39,12 @@
           <input type="text" class="kg-text-input" id="input-save-snapshot-name" placeholder="Layout name...">
           <button class="kg-text-btn" id="btn-save-current-snapshot">[ save state ]</button>
         </div>
-        <div style="margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+        <div style="margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
           <input type="file" id="input-import-snapshot" accept=".json" style="display:none;">
-          <button class="kg-text-btn" id="btn-import-snapshot">[ load coordinates (.json) ]</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="kg-text-btn" id="btn-import-snapshot">[ load coordinates (.json) ]</button>
+            <button class="kg-text-btn" id="btn-new-sim-from-saved" style="color:#58a6ff;">[ + new simulation ]</button>
+          </div>
           <span id="import-snapshot-status" style="font-size:11px; color:#8c92a0;"></span>
         </div>
       </div>
@@ -75,19 +78,16 @@
 
     <div class="drawer-content">
 
-      <!-- DATASET SELECTION -->
+      <!-- CREATE / START LIVE SIMULATION -->
       <div class="kg-param">
         <div class="kg-param-header">
-          <span class="name">Knowledge Dataset</span>
+          <span class="name">Live Simulation</span>
         </div>
-        <select class="kg-select" id="select-dataset">
-          <option value="global" selected>All Sciences (Global - 10,000 papers)</option>
-          <option value="global50k">All Sciences Stress Test (Global - 50,000 papers, local)</option>
-          <option value="math">Mathematics Only (Original - 1,000 papers)</option>
-        </select>
+        <div class="kg-actions-strip">
+          <button class="kg-text-btn" id="btn-start-new-sim" style="color:#58a6ff;">[ start live simulation ]</button>
+        </div>
         <div class="kg-note">
-          <strong>Global</strong>: Mathematics, Physics, Chemistry, Biology, Medicine, Humanities.<br>
-          <strong>Mathematics</strong>: 10 official subfields of pure and applied math.
+          Switches out of saved map preview and runs live physics on the Global dataset (up to 10,000 papers).
         </div>
       </div>
 
@@ -338,7 +338,7 @@
           <input type="number" class="kg-num-input" id="num-globe-radius" min="300" max="3000" step="10" value="660">
         </div>
         <div class="kg-note">
-          Physical and visual radius of the 3D sphere (660px up to 10k; auto-scales by √(N/10k) for larger graphs).<br>
+          Physical and visual radius of the 3D sphere (default 660px for up to 10,000 papers).<br>
           <span class="dir">&larr; Left:</span> Smaller sphere (tighter packing).<br>
           <span class="dir">&rarr; Right:</span> Huge globe with extra surface area for thousands of papers.
         </div>

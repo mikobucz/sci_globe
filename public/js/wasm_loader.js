@@ -1,7 +1,7 @@
 // Zero-Copy WebAssembly Loader & State Manager for sci_globe
 
 import init, { WasmUniverse } from '../pkg/sci_globe.js';
-import { PARAM_KEYS } from './params.js';
+import { PARAM_KEYS, MAX_BROWSER_PAPERS } from './params.js';
 
 // Deterministic Mulberry32 PRNG for dataset sampling
 export function mulberry32(a) {
@@ -77,6 +77,41 @@ export function parseSnapshotPayload(raw) {
   }
 
   return { positionsMap, meta };
+}
+
+/**
+ * Decodes an SGLB v1 little-endian SoA binary positions buffer:
+ * [0..4] "SGLB", [4..8] version=1, [8..12] count, [12..16] flags,
+ * followed by sx[count], sy[count], sz[count] Float32 arrays.
+ */
+export function parseBinaryPositions(arrayBuffer) {
+  if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 16) {
+    throw new Error('Invalid binary positions buffer (too short).');
+  }
+  const view = new DataView(arrayBuffer);
+  const magic =
+    String.fromCharCode(view.getUint8(0)) +
+    String.fromCharCode(view.getUint8(1)) +
+    String.fromCharCode(view.getUint8(2)) +
+    String.fromCharCode(view.getUint8(3));
+  if (magic !== 'SGLB') {
+    throw new Error(`Invalid binary positions magic: "${magic}"`);
+  }
+  const version = view.getUint32(4, true);
+  if (version !== 1) {
+    throw new Error(`Unsupported binary positions version: ${version}`);
+  }
+  const count = view.getUint32(8, true);
+  const expectedBytes = 16 + count * 12;
+  if (arrayBuffer.byteLength !== expectedBytes) {
+    throw new Error(
+      `Binary positions size mismatch: expected ${expectedBytes} bytes, got ${arrayBuffer.byteLength}`
+    );
+  }
+  const sx = new Float32Array(arrayBuffer, 16, count);
+  const sy = new Float32Array(arrayBuffer, 16 + count * 4, count);
+  const sz = new Float32Array(arrayBuffer, 16 + count * 8, count);
+  return { count, sx, sy, sz };
 }
 
 function emptyViews() {
@@ -245,13 +280,8 @@ export class SimBridge {
     this.stepInFlight = false;
   }
 
-  async loadDatasetFile(datasetName) {
-    const file =
-      datasetName === 'math'
-        ? 'live_data.json'
-        : datasetName === 'global50k'
-          ? 'global_50k.json'
-          : 'global_data.json';
+  async loadDatasetFile() {
+    const file = 'global_data.json';
     const resp = await fetch(file);
     if (!resp.ok) {
       throw new Error(`Failed to load dataset ${file}: HTTP ${resp.status}`);
@@ -272,7 +302,7 @@ export class SimBridge {
       );
     }
 
-    const targetCount = Math.min(params.sampleCount, candidatePool.length);
+    const targetCount = Math.min(params.sampleCount, MAX_BROWSER_PAPERS, candidatePool.length);
     const shuffled = [...candidatePool];
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
@@ -333,6 +363,150 @@ export class SimBridge {
     return {
       loadedCount: activeList.length,
       requestedCount: positionsMap.size,
+    };
+  }
+
+  /**
+   * Loads a self-contained binary pack (.bin SoA Float32 positions + .meta.json columnar metadata)
+   * without downloading the full raw dataset or edges.
+   */
+  loadStandalonePack(params, meta, positionsBuffer) {
+    const { count, sx, sy, sz } = parseBinaryPositions(positionsBuffer);
+    const ids = meta.ids || [];
+    const titles = meta.titles || [];
+    const citationsArr = meta.citations || [];
+    const yearsArr = meta.years || [];
+    const fieldIdxArr = meta.fieldIdx || [];
+    const zones = Array.isArray(meta.zones) ? meta.zones : [];
+    const n = Math.min(count, ids.length);
+
+    this.zones = zones;
+    this.fullRawData = null;
+    this.allAvailableNodes = [];
+    this.allAvailableEdges = [];
+    this.nodeMap.clear();
+    this.edges = [];
+
+    const initSx = new Float32Array(n);
+    const initSy = new Float32Array(n);
+    const initSz = new Float32Array(n);
+    const anchorSx = new Float32Array(n);
+    const anchorSy = new Float32Array(n);
+    const anchorSz = new Float32Array(n);
+    const citations = new Float32Array(n);
+    const fieldIdx = new Uint16Array(n);
+
+    this.nodes = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const zIdx = fieldIdxArr[i] ?? 0;
+      const zone = zones[zIdx] || { id: 'unknown', name: 'Science', color: '#8b949e', sx: 0, sy: 1, sz: 0 };
+
+      let x = sx[i];
+      let y = sy[i];
+      let z = sz[i];
+      const len = Math.hypot(x, y, z) || 1;
+      x /= len;
+      y /= len;
+      z /= len;
+
+      initSx[i] = x;
+      initSy[i] = y;
+      initSz[i] = z;
+
+      anchorSx[i] = zone.sx !== undefined ? zone.sx : x;
+      anchorSy[i] = zone.sy !== undefined ? zone.sy : y;
+      anchorSz[i] = zone.sz !== undefined ? zone.sz : z;
+
+      const citeVal = citationsArr[i] || 0;
+      citations[i] = citeVal > 0 ? citeVal : 1;
+      fieldIdx[i] = zIdx;
+
+      const nodeObj = {
+        idx: i,
+        id: ids[i],
+        title: titles[i] || ids[i],
+        citations: citeVal,
+        year: yearsArr[i] ?? null,
+        color: zone.color || '#8b949e',
+        field_id: zone.id || 'unknown',
+        field_name: zone.name || 'Science',
+        connections: [],
+      };
+      this.nodes[i] = nodeObj;
+      this.nodeMap.set(nodeObj.id, nodeObj);
+    }
+
+    const edgeU = new Uint32Array(0);
+    const edgeV = new Uint32Array(0);
+    const edgeW = new Float32Array(0);
+
+    if (this.useWorker && this.worker) {
+      this.views = emptyViews();
+      this._recycledBuffers = null;
+      this.stepInFlight = false;
+      this.hasStepResult = false;
+      this.lastTemp = 0.0;
+
+      const filteredParams = {};
+      if (params) {
+        for (const k of PARAM_KEYS) {
+          if (params[k] !== undefined) filteredParams[k] = params[k];
+        }
+      }
+
+      const transfers = [
+        initSx.buffer,
+        initSy.buffer,
+        initSz.buffer,
+        anchorSx.buffer,
+        anchorSy.buffer,
+        anchorSz.buffer,
+        citations.buffer,
+        fieldIdx.buffer,
+        edgeU.buffer,
+        edgeV.buffer,
+        edgeW.buffer,
+      ];
+
+      this.worker.postMessage(
+        {
+          type: 'load_graph',
+          params: filteredParams,
+          initSx,
+          initSy,
+          initSz,
+          anchorSx,
+          anchorSy,
+          anchorSz,
+          citations,
+          fieldIdx,
+          edgeU,
+          edgeV,
+          edgeW,
+        },
+        transfers
+      );
+    } else {
+      this.syncAllParams(params);
+      this.universe.load_graph(
+        initSx,
+        initSy,
+        initSz,
+        anchorSx,
+        anchorSy,
+        anchorSz,
+        citations,
+        fieldIdx,
+        edgeU,
+        edgeV,
+        edgeW
+      );
+    }
+
+    this.freeze();
+    return {
+      loadedCount: n,
+      requestedCount: count,
     };
   }
 

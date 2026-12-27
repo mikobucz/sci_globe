@@ -2,7 +2,7 @@
 
 import { SimBridge } from './wasm_loader.js';
 import { AtlasRenderer, projectSphere, unprojectScreenToSphere } from './renderer.js';
-import { DEFAULT_PARAMS, escapeHtml, recommendedGlobeRadius } from './params.js';
+import { DEFAULT_PARAMS, MAX_BROWSER_PAPERS, escapeHtml, recommendedGlobeRadius } from './params.js';
 import { setupSidebarBindings, syncInputsWithParams } from './ui_sidebar.js';
 import { setupSavedMapsBindings, applyGeneratedMap } from './ui_saved_maps.js';
 
@@ -35,6 +35,7 @@ const state = {
   activeFieldId: null,
   isSimRunning: true,
   isPaused: false,
+  isStandalonePack: false,
   simStartTime: Date.now(),
 };
 
@@ -80,6 +81,8 @@ function scrambleConfetti(rollNewSeed = true) {
 }
 
 function rebuildActiveSubset() {
+  state.params.sampleCount = Math.min(MAX_BROWSER_PAPERS, Math.max(100, state.params.sampleCount || 1000));
+  state.isStandalonePack = false;
   bridge.rebuildSubset(state.params);
   if (!state.globeRadiusManual) {
     const recR = recommendedGlobeRadius(bridge.nodes.length);
@@ -98,33 +101,31 @@ function rebuildActiveSubset() {
   markSimActive();
 }
 
-async function loadDataset(datasetName) {
+async function loadDataset() {
+  state.params.dataset = 'global';
+  state.isStandalonePack = false;
   dom.statusDot.className = 'status-dot frozen';
   dom.statusText.innerText = 'Loading dataset...';
   state.activeFieldId = null;
   state.globeRadiusManual = false;
   try {
-    await bridge.loadDatasetFile(datasetName);
+    await bridge.loadDatasetFile('global');
   } catch (err) {
     console.error(err);
-    dom.statusText.innerText =
-      datasetName === 'global50k'
-        ? 'Missing public/global_50k.json (generate locally)'
-        : `Dataset load error: ${err.message}`;
+    dom.statusText.innerText = `Dataset load error: ${err.message}`;
     return;
   }
 
-  const maxAvail = Math.max(100, bridge.allAvailableNodes.length);
+  const maxAvail = Math.min(MAX_BROWSER_PAPERS, Math.max(100, bridge.allAvailableNodes.length));
   const sampleSlider = document.getElementById('p-sample-count');
   const sampleNum = document.getElementById('num-sample-count');
-  const step = maxAvail >= 20000 ? 500 : 50;
   if (sampleSlider) {
     sampleSlider.max = String(maxAvail);
-    sampleSlider.step = String(step);
+    sampleSlider.step = '50';
   }
   if (sampleNum) {
     sampleNum.max = String(maxAvail);
-    sampleNum.step = String(step);
+    sampleNum.step = '50';
   }
   if (state.params.sampleCount > maxAvail) {
     state.params.sampleCount = maxAvail;
@@ -134,6 +135,24 @@ async function loadDataset(datasetName) {
 
   rebuildActiveSubset();
   resetCameraView();
+}
+
+async function startNewSimulation() {
+  state.isPaused = false;
+  const btnPause = document.getElementById('btn-pause');
+  if (btnPause) {
+    btnPause.innerText = '[ pause ]';
+    btnPause.classList.remove('active');
+  }
+  state.params.dataset = 'global';
+  state.params.sampleCount = Math.min(MAX_BROWSER_PAPERS, Math.max(100, state.params.sampleCount || 1000));
+  if (state.isStandalonePack || !bridge.fullRawData || bridge.allAvailableNodes.length === 0) {
+    await loadDataset();
+  } else {
+    rebuildActiveSubset();
+    resetCameraView();
+  }
+  syncInputsWithParams(state);
 }
 
 function setupLegendBindings() {
@@ -290,7 +309,7 @@ function setupEventListeners() {
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
     const found = findNodeAtScreen(e.clientX, e.clientY);
-    if (found) {
+    if (found && !state.isStandalonePack) {
       state.draggedNode = found;
       bridge.setDraggedNode(found.idx);
       markSimActive();
@@ -515,6 +534,7 @@ const uiContext = {
   dom,
   loadDataset,
   rebuildActiveSubset,
+  startNewSimulation,
   markSimActive,
   markSimFrozen,
   resetCameraView,
@@ -524,32 +544,6 @@ const uiContext = {
   flyToLatLon,
 };
 
-async function updateOptionalDatasetAvailability() {
-  const select = document.getElementById('select-dataset');
-  if (!select) return;
-  const opt50k = select.querySelector('option[value="global50k"]');
-  if (!opt50k) return;
-
-  try {
-    const res = await fetch('global_50k.json', { method: 'HEAD', cache: 'no-store' });
-    if (!res.ok) {
-      opt50k.hidden = true;
-      opt50k.disabled = true;
-      if (state.params.dataset === 'global50k') {
-        state.params.dataset = 'global';
-        select.value = 'global';
-      }
-    }
-  } catch (_) {
-    opt50k.hidden = true;
-    opt50k.disabled = true;
-    if (state.params.dataset === 'global50k') {
-      state.params.dataset = 'global';
-      select.value = 'global';
-    }
-  }
-}
-
 async function boot() {
   renderer.resize();
   window.addEventListener('resize', () => renderer.resize());
@@ -558,14 +552,13 @@ async function boot() {
   dom.statusText.innerText = 'Loading dataset...';
 
   await bridge.initialize();
-  void updateOptionalDatasetAvailability();
 
   let bootedFromShowcase = false;
   try {
     const res = await fetch(`generated_maps.json?_t=${Date.now()}`);
     if (res.ok) {
       const maps = await res.json();
-      const showcase = Array.isArray(maps) && maps.find((m) => Boolean(m.snapshotFile));
+      const showcase = Array.isArray(maps) && maps.find((m) => Boolean(m.snapshotFile || (m.positionsFile && m.metaFile)));
       if (showcase) {
         await applyGeneratedMap(uiContext, showcase);
         bootedFromShowcase = true;
@@ -576,7 +569,7 @@ async function boot() {
   }
 
   if (!bootedFromShowcase) {
-    await loadDataset(state.params.dataset);
+    await loadDataset();
   }
 
   setupEventListeners();

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SimBridge } from '../public/js/wasm_loader.js';
+import { SimBridge, parseBinaryPositions } from '../public/js/wasm_loader.js';
 
 function makeFrameBuffers(count, seed = 1) {
   const sx = new Float32Array(count);
@@ -196,4 +196,69 @@ test('SimBridge getViews returns stable cached views reference between frames', 
   assert.equal(v1, v2);
   assert.equal(v1.sx, v2.sx);
   assert.equal(v1.count, 5);
+});
+
+function makeSglbBuffer(sxArr, syArr, szArr) {
+  const n = sxArr.length;
+  const buf = new ArrayBuffer(16 + n * 12);
+  const view = new DataView(buf);
+  view.setUint8(0, 'S'.charCodeAt(0));
+  view.setUint8(1, 'G'.charCodeAt(0));
+  view.setUint8(2, 'L'.charCodeAt(0));
+  view.setUint8(3, 'B'.charCodeAt(0));
+  view.setUint32(4, 1, true);
+  view.setUint32(8, n, true);
+  view.setUint32(12, 0, true);
+  new Float32Array(buf, 16, n).set(sxArr);
+  new Float32Array(buf, 16 + n * 4, n).set(syArr);
+  new Float32Array(buf, 16 + n * 8, n).set(szArr);
+  return buf;
+}
+
+test('parseBinaryPositions decodes SGLB v1 header and rejects corrupt buffers', () => {
+  const buf = makeSglbBuffer([1, 0], [0, -1], [0.5, 0.25]);
+  const parsed = parseBinaryPositions(buf);
+  assert.equal(parsed.count, 2);
+  assert.deepEqual(Array.from(parsed.sx), [1, 0]);
+  assert.deepEqual(Array.from(parsed.sy), [0, -1]);
+  assert.deepEqual(Array.from(parsed.sz), [0.5, 0.25]);
+
+  assert.throws(() => parseBinaryPositions(new ArrayBuffer(8)), /too short/);
+  const badMagic = buf.slice(0);
+  new DataView(badMagic).setUint8(0, 'X'.charCodeAt(0));
+  assert.throws(() => parseBinaryPositions(badMagic), /magic/);
+  assert.throws(() => parseBinaryPositions(buf.slice(0, 20)), /size mismatch/);
+});
+
+test('SimBridge loadStandalonePack populates nodes and posts edge-free graph to worker', async (t) => {
+  const mock = installMockWorker();
+  t.after(() => mock.restore());
+
+  const bridge = new SimBridge();
+  await bridge.initialize();
+  const worker = mock.instances[0];
+
+  const posBuf = makeSglbBuffer([1, 0], [0, 1], [0, 0]);
+  const meta = {
+    zones: [{ id: 'cs', name: 'Computer Science', color: '#58a6ff', sx: 1, sy: 0, sz: 0 }],
+    ids: ['W1', 'W2'],
+    titles: ['Paper One', 'Paper Two'],
+    citations: [100, 50],
+    years: [2020, 2021],
+    fieldIdx: [0, 0],
+  };
+
+  const res = bridge.loadStandalonePack({ globeRadius: 660 }, meta, posBuf);
+  assert.deepEqual(res, { loadedCount: 2, requestedCount: 2 });
+  assert.equal(bridge.nodes.length, 2);
+  assert.equal(bridge.edges.length, 0);
+  assert.equal(bridge.nodeMap.get('W2').title, 'Paper Two');
+  assert.equal(bridge.nodeMap.get('W1').field_name, 'Computer Science');
+
+  const loadMsg = worker.posted.find((p) => p.msg.type === 'load_graph');
+  assert.ok(loadMsg);
+  assert.equal(loadMsg.msg.edgeU.length, 0);
+  assert.equal(loadMsg.msg.initSx.length, 2);
+  const freezeMsg = worker.posted.find((p) => p.msg.type === 'freeze');
+  assert.ok(freezeMsg);
 });

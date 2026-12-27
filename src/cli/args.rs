@@ -26,6 +26,7 @@ pub struct CliOptions {
     pub max_islands: usize,
     pub dump_json: Option<String>,
     pub save_map: Option<String>,
+    pub save_pack: Option<String>,
     pub load_map: Option<String>,
     pub run_check: bool,
     pub targets_path: String,
@@ -49,6 +50,7 @@ impl Default for CliOptions {
             max_islands: 20,
             dump_json: None,
             save_map: None,
+            save_pack: None,
             load_map: None,
             run_check: false,
             targets_path: "targets.json".to_string(),
@@ -73,6 +75,10 @@ pub fn parse_args(args: &[String]) -> CliOptions {
             }
             "--save-map" if i + 1 < args.len() => {
                 opts.save_map = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--save-pack" if i + 1 < args.len() => {
+                opts.save_pack = Some(args[i + 1].clone());
                 i += 2;
             }
             "--load-map" if i + 1 < args.len() => {
